@@ -100,14 +100,18 @@ Each layer has a single job:
 
 ## Key design decisions
 
-**Latest record wins, defined precisely.** Within a batch, one row per member is
-kept, ordered by `feed_date`, then `last_flight_date`, then file, then line
-(`QUALIFY ROW_NUMBER()`). Against data already loaded, the incoming row wins only
-if its feed date is the same or newer. That way, an older file arriving late
-cannot overwrite newer data. Winners are deleted from *every* country table and
+**Latest record wins, defined precisely.** "Latest" means latest *received*.
+Within a batch, one row per member is kept, ordered by `feed_date`, then file
+name, then line (`QUALIFY ROW_NUMBER()`). File names are fixed-width
+(`<name>_<YYYYMMDD>[_<HHMMSS[TT]>]`), so for several drops on the same day, name
+order is time order. `Last_Flight_Date` is deliberately not part of the ordering:
+it is a business attribute, and a correction with an older flight date must
+still win. Against data already loaded, the incoming row wins only if its
+`(feed_date, file)` is the same or newer. That way, an older file arriving late,
+including an earlier drop from the same day, cannot overwrite newer data. Winners are deleted from *every* country table and
 inserted into the current one inside one transaction, so a member who moved from
 India to the USA is only ever in `table_usa`. Tests cover moves, ties,
-late-arriving files and reruns.
+same-day drops, late-arriving files and reruns.
 
 **A registry table instead of scanning all countries.** Working out which table
 a member is currently in would otherwise mean scanning every country table on

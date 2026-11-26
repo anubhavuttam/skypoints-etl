@@ -24,7 +24,7 @@ def conn():
     connection.close()
 
 
-def raw(member_id, country, feed=date(2024, 1, 15), record_no=2, name="Elena", **kw):
+def raw(member_id, country, feed=date(2024, 1, 15), record_no=2, name="Elena", file=None, **kw):
     values = dict.fromkeys(MEMBER_FIELDS)
     values.update(
         member_name=name,
@@ -37,7 +37,7 @@ def raw(member_id, country, feed=date(2024, 1, 15), record_no=2, name="Elena", *
         is_active="A",
     )
     values.update(kw)
-    file = f"members_{feed:%Y%m%d}.txt"
+    file = file or f"members_{feed:%Y%m%d}.txt"
     return RawMember("flat_file", file, record_no, feed, values)
 
 
@@ -223,3 +223,31 @@ class TestReconciliation:
         row = raw("1", "USA", dob="NULL", tier_code=" gld ")
         load_members(conn, "r1", [row], [], [stage(row)])
         assert reconcile_staging(conn, "r1") == []
+
+
+class TestSameDayDrops:
+    """The file spec allows HHMMSSTT, i.e. several drops per day. "Latest record"
+    means latest received (later file), not the one with the newest flight date."""
+
+    MORNING = "members_20240116_090000.txt"
+    EVENING = "members_20240116_180000.txt"
+
+    def test_later_drop_wins_even_with_older_last_flight(self, conn):
+        run(
+            conn,
+            "r1",
+            raw("1", "IND", feed=date(2024, 1, 16), file=self.MORNING, last_flight_date="20240110"),
+            raw("1", "USA", feed=date(2024, 1, 16), file=self.EVENING, last_flight_date="20240105"),
+        )
+        assert where_is(conn, "1") == [("USA",)]
+
+    def test_earlier_drop_arriving_late_does_not_overwrite(self, conn):
+        run(conn, "r1", raw("1", "USA", feed=date(2024, 1, 16), file=self.EVENING))
+        stats = run(conn, "r2", raw("1", "IND", feed=date(2024, 1, 16), file=self.MORNING))
+        assert stats.skipped_out_of_order == 1
+        assert where_is(conn, "1") == [("USA",)]
+
+    def test_rerunning_the_same_file_still_replaces(self, conn):
+        run(conn, "r1", raw("1", "USA", feed=date(2024, 1, 16), file=self.EVENING, tier_code="GLD"))
+        run(conn, "r2", raw("1", "USA", feed=date(2024, 1, 16), file=self.EVENING, tier_code="PLT"))
+        assert conn.execute("SELECT tier_code FROM table_usa").fetchall() == [("PLT",)]

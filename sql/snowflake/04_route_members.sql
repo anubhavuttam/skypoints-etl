@@ -4,10 +4,14 @@
 --
 -- Rules (same as src/skypoints/warehouse.py, which the test suite executes):
 --   1. Only valid staged rows are candidates.
---   2. Within the batch, one row per member: newest feed_date, then newest
---      last_flight_date, then later file, then later line.
---   3. Against what is loaded, the candidate wins only if its feed_date is the
---      same or newer than the registry's. A late-arriving older file is skipped.
+--   2. Within the batch, one row per member, latest RECEIVED wins: newest
+--      feed_date, then later file (fixed-width <name>_<YYYYMMDD>[_<HHMMSS[TT]>]
+--      names sort chronologically for same-day drops), then later line.
+--      Last_Flight_Date is not a version marker: a correction with an older
+--      flight date must still win.
+--   3. Against what is loaded, the candidate wins only if its (feed_date,
+--      source_file) is the same or newer than the registry's. A late-arriving
+--      older file, including an earlier same-day drop, is skipped.
 --   4. Winners are deleted from EVERY country table, then inserted into their
 --      current one, so a member who moved IND -> USA ends up only in TABLE_USA.
 --   All in one transaction: readers never see a member in zero or two tables.
@@ -24,14 +28,15 @@ WITH batch_winner AS (
     WHERE run_id = $run_id AND is_valid
     QUALIFY ROW_NUMBER() OVER (
         PARTITION BY member_id
-        ORDER BY feed_date DESC, last_flight_date DESC NULLS LAST,
-                 source_file DESC, record_no DESC
+        ORDER BY feed_date DESC, source_file DESC, record_no DESC
     ) = 1
 )
 SELECT w.*, r.country AS previous_country
 FROM batch_winner w
 LEFT JOIN member_registry r ON r.member_id = w.member_id
-WHERE r.member_id IS NULL OR w.feed_date >= r.feed_date;
+WHERE r.member_id IS NULL
+   OR w.feed_date > r.feed_date
+   OR (w.feed_date = r.feed_date AND w.source_file >= r.source_file);
 
 BEGIN TRANSACTION;
 

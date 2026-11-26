@@ -7,11 +7,16 @@ delete/insert driven by a member registry).
 Routing rules
 -------------
 * Only rows that passed staging validation are routed.
-* Within a run, the latest record per member wins: newest feed_date, then newest
-  last_flight_date, then the later file / later line.
-* Against what is already loaded, an incoming record wins if its feed_date is the
-  same or newer than the registered one. An older file arriving late does not
-  overwrite newer data; it is counted as ``skipped_out_of_order``.
+* "Latest" means latest *received*: newest feed_date, then the later file (file
+  names are fixed-width <name>_<YYYYMMDD>[_<HHMMSS[TT]>], so name order is time
+  order for same-day drops), then the later line. Last_Flight_Date is a business
+  attribute, not a version marker, so a correction with an older flight date
+  still wins.
+* Against what is already loaded, an incoming record wins if its (feed_date,
+  source_file) is the same or newer than the registered one. An older file
+  arriving late, including an earlier drop from the same day, does not overwrite
+  newer data; it is counted as ``skipped_out_of_order``. The same file re-run
+  replaces its own rows.
 * A member who moved country is deleted from the old country table and inserted
   into the new one, in one transaction, so they are never in two tables.
 """
@@ -171,8 +176,7 @@ def route_members(conn: duckdb.DuckDBPyConnection, run_id: str) -> RoutingStats:
             WHERE run_id = ? AND is_valid
             QUALIFY ROW_NUMBER() OVER (
                 PARTITION BY member_id
-                ORDER BY feed_date DESC, last_flight_date DESC NULLS LAST,
-                         source_file DESC, record_no DESC
+                ORDER BY feed_date DESC, source_file DESC, record_no DESC
             ) = 1""",
             [run_id],
         )
@@ -187,7 +191,9 @@ def route_members(conn: duckdb.DuckDBPyConnection, run_id: str) -> RoutingStats:
             SELECT w.*, r.country AS previous_country
             FROM batch_winner w
             LEFT JOIN member_registry r USING (member_id)
-            WHERE r.member_id IS NULL OR w.feed_date >= r.feed_date""")
+            WHERE r.member_id IS NULL
+               OR w.feed_date > r.feed_date
+               OR (w.feed_date = r.feed_date AND w.source_file >= r.source_file)""")
         stats.skipped_out_of_order = (
             winners - conn.execute("SELECT count(*) FROM incoming").fetchone()[0]
         )
