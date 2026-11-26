@@ -11,7 +11,7 @@ The deliverables exist in two forms that implement the same rules:
 | | What it is | Status |
 |---|---|---|
 | [`sql/snowflake/`](sql/snowflake) | The production design: DDL, loads, routing and checks for Snowflake | Written for Snowflake; **not executed against a Snowflake account** |
-| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 152 tests, 98% coverage, runs on a laptop |
+| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 160 tests, 97% coverage, runs on a laptop |
 
 The DuckDB version exists so the logic can be demonstrated and tested end to end
 without a cloud account; the Snowflake files are what would be deployed.
@@ -26,7 +26,7 @@ python -m venv .venv
 .venv/Scripts/activate            # Windows; use .venv/bin/activate elsewhere
 pip install -e ".[dev]"
 
-pytest                            # 152 tests
+pytest                            # 160 tests
 skypoints run data/sample --db out/skypoints.duckdb
 ```
 
@@ -216,10 +216,10 @@ Every rule below is backed by tests.
 
 | Level | Rule | Severity |
 |---|---|---|
-| File | Name matches `<name>_<YYYYMMDD>[_<HHMMSS[TT]>].<ext>`; header present with the mandatory columns | File fails |
-| Line | Correct field count; known record type; detail after header; no second header | Line → `raw_reject` |
+| File | Name matches `<name>_<YYYYMMDD>[_<HHMMSS[TT]>].<ext>`; header present with the mandatory columns; file readable | File quarantined in `raw_reject`; the rest of the run continues |
+| Line | Valid UTF-8; correct field count; known record type; detail after header; no second header | Line → `raw_reject` |
 | Record | `member_name`, `member_id`, `enrollment_date` present | Error |
-| Record | Field lengths from the layout (e.g. `member_id` ≤ 18) | Error |
+| Record | Field lengths from the layout (e.g. `member_id` ≤ 18), plus `member_type` ≤ 1. Every length the targets enforce is checked in staging, so one bad value can't fail a whole insert | Error |
 | Record | Dates parse (compact dates exactly 8 digits); none before 1900 or after the feed date; last flight not before enrollment | Error |
 | Record | Country present and known (needed for routing); post code numeric | Error |
 | Record | Unknown tier, `is_active` not A/I, age > 120, short member ID, country alias | Warning |
@@ -345,6 +345,17 @@ test-first in small commits. You can follow the history with `git log`.
   - Malformed JSON shapes crashed the reader.
 
   Each was reproduced first, then fixed with tests in both Python and SQL.
+- **What a fifth pass, reading the remaining files and every SQL file in full,
+  caught:** single bad inputs could stop everything.
+  - A `member_type` longer than the target's `CHAR(1)` passed staging. In
+    Snowflake, that one value would fail the whole routing insert. DuckDB ignores
+    `VARCHAR(n)` lengths, so no test noticed; its targets now have `CHECK`
+    constraints.
+  - One bad file name, missing header column or non-UTF-8 byte aborted the
+    whole run.
+  - A huge `miles_redeemed` crashed the load.
+  - Snowflake staging's `NUMBER(3)` age column would overflow on a
+    year-0001 date of birth, failing the load.
 - **What I didn't take on trust:** every claim about the data comes from running
   the pipeline on the real sample files. The Snowflake SQL has not been run
   against an account, which is stated at the top of this file.
