@@ -7,8 +7,9 @@
 --     ARRAY of failed rules; is_valid = ARRAY_SIZE(dq_errors) = 0. Only valid
 --     rows are routed. Nothing is silently dropped.
 --   * TRY_TO_DATE never throws; a non-null input that yields NULL is a DQ error.
---   * LPAD repairs compact dates that lost their leading zero through a numeric
---     type (sample staging shows DOB 3051985).
+--   * Compact dates must be exactly 8 digits. Only the month-first DOB gets a
+--     leading-zero repair (sample staging shows DOB 3051985); a 7-digit
+--     YYYYMMDD value is truncated, never padded into the year 201.
 --   * Age and Stale_Member are computed against the FEED date, not
 --     CURRENT_DATE, so reprocessing a historical file gives the same answer.
 --   * Incremental: a stream on raw_member feeds this load, so each run only
@@ -84,14 +85,24 @@ WITH src AS (
         UPPER(TRIM(r.tier_code))         AS tier_t,
         UPPER(TRIM(r.country))           AS country_t,
         -- Flat file: dates YYYYMMDD, DOB MMDDYYYY (assumption, see README).
-        TRY_TO_DATE(LPAD(r.enrollment_date, 8, '0'), 'YYYYMMDD')  AS enroll_d,
-        TRY_TO_DATE(LPAD(r.last_flight_date, 8, '0'), 'YYYYMMDD') AS flight_d,
-        TRY_TO_DATE(LPAD(r.dob, 8, '0'), 'MMDDYYYY')              AS dob_d
+        IFF(r.enrollment_date RLIKE '[0-9]{8}',
+            TRY_TO_DATE(r.enrollment_date, 'YYYYMMDD'), NULL)              AS enroll_d,
+        IFF(r.last_flight_date RLIKE '[0-9]{8}',
+            TRY_TO_DATE(r.last_flight_date, 'YYYYMMDD'), NULL)             AS flight_d,
+        IFF(r.dob RLIKE '[0-9]{7,8}',
+            TRY_TO_DATE(LPAD(r.dob, 8, '0'), 'MMDDYYYY'), NULL)            AS dob_d
     FROM skypoints.landing.raw_member_new r
     WHERE r.record_type = 'D'
 ),
 typed AS (
-    SELECT s.*, c.iso3
+    SELECT s.*, c.iso3,
+        -- Full years on the feed date: year difference, minus one if this year's
+        -- birthday (month, day) has not been reached. Same rule as staging.age_on
+        -- in Python. MONTHS_BETWEEN would treat month-ends as whole months and
+        -- give a 29-Feb birthday its new year on 28-Feb.
+        DATEDIFF(year, s.dob_d, s.feed_date)
+          - IFF(MONTH(s.feed_date) * 100 + DAY(s.feed_date)
+                  < MONTH(s.dob_d) * 100 + DAY(s.dob_d), 1, 0)            AS age_y
     FROM src s
     LEFT JOIN skypoints.core.ref_country c ON c.alias = s.country_t
 )
@@ -99,9 +110,7 @@ SELECT
     id_t, name_t, enroll_d, flight_d, tier_t,
     NULLIF(TRIM(agent_name), ''), UPPER(TRIM(state)), iso3, NULLIF(TRIM(post_code), ''),
     dob_d, UPPER(TRIM(is_active)), UPPER(TRIM(member_type)),
-    -- Age in full years on the feed date (MONTHS_BETWEEN handles birthdays correctly;
-    -- DATEDIFF(year, ...) would count calendar-year boundaries instead).
-    IFF(dob_d IS NULL, NULL, FLOOR(MONTHS_BETWEEN(feed_date, dob_d) / 12)),
+    age_y,                                                     -- NULL when DOB is NULL
     IFF(flight_d IS NULL, NULL, DATEDIFF(day, flight_d, feed_date) > 90),
     source, source_file, record_no, feed_date, $run_id,
     ARRAY_SIZE(errs) = 0,
@@ -124,7 +133,11 @@ FROM (
             IFF(LENGTH(tier_t) > 5, 'tier_code exceeds 5 characters', NULL),
             IFF(LENGTH(TRIM(state)) > 5, 'state exceeds 5 characters', NULL),
             IFF(LENGTH(TRIM(is_active)) > 1, 'is_active exceeds 1 characters', NULL),
-            IFF(post_code IS NOT NULL AND TRY_TO_NUMBER(post_code) IS NULL, 'post_code is not numeric', NULL),
+            IFF(post_code IS NOT NULL AND NOT TRIM(post_code) RLIKE '[0-9]+', 'post_code is not numeric', NULL),
+            IFF(LENGTH(TRIM(post_code)) > 5, 'post_code exceeds 5 characters', NULL),
+            IFF(dob_d < '1900-01-01'::DATE, 'dob is before 1900', NULL),
+            IFF(enroll_d < '1900-01-01'::DATE, 'enrollment_date is before 1900', NULL),
+            IFF(flight_d < '1900-01-01'::DATE, 'last_flight_date is before 1900', NULL),
             IFF(dob_d > feed_date, 'dob is after the feed date', NULL),
             IFF(enroll_d > feed_date, 'enrollment_date is after the feed date', NULL),
             IFF(flight_d > feed_date, 'last_flight_date is after the feed date', NULL),
@@ -135,7 +148,7 @@ FROM (
             IFF(id_t RLIKE '[0-9]{1,5}', 'member_id shorter than 6 digits, possibly truncated', NULL),
             IFF(tier_t NOT IN ('SLV', 'GLD', 'PLT'), 'tier_code is not a known tier', NULL),
             IFF(UPPER(TRIM(is_active)) NOT IN ('A', 'I'), 'is_active is not A or I', NULL),
-            IFF(FLOOR(MONTHS_BETWEEN(feed_date, dob_d) / 12) > 120, 'age is implausible', NULL)
+            IFF(age_y > 120, 'age is implausible', NULL)
         ) AS warns
     FROM typed t
 );
