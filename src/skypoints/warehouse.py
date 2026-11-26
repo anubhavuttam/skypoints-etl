@@ -226,11 +226,21 @@ def route_members(conn: duckdb.DuckDBPyConnection, run_id: str) -> RoutingStats:
             "WHERE previous_country IS NOT NULL AND previous_country <> country"
         ).fetchone()[0]
 
+        # Never delete and re-insert the same key in one transaction: DuckDB before
+        # 1.2 rejects that as a duplicate key ("over-eager constraint checking").
+        # Remove a member only from tables that are not their country any more,
+        # and upsert into the one that is. Same result, closer to the MERGE in
+        # sql/snowflake.
         for iso3 in COUNTRIES:
             table = target_table_for(iso3)
-            conn.execute(f"DELETE FROM {table} WHERE member_id IN (SELECT member_id FROM incoming)")
             conn.execute(
-                f"INSERT INTO {table} SELECT {_TARGET_SELECT} FROM incoming WHERE country = ?",
+                f"DELETE FROM {table} WHERE member_id IN "
+                "(SELECT member_id FROM incoming WHERE country <> ?)",
+                [iso3],
+            )
+            conn.execute(
+                f"INSERT OR REPLACE INTO {table} "
+                f"SELECT {_TARGET_SELECT} FROM incoming WHERE country = ?",
                 [iso3],
             )
             written = conn.execute(
@@ -239,11 +249,8 @@ def route_members(conn: duckdb.DuckDBPyConnection, run_id: str) -> RoutingStats:
             if written:
                 stats.routed[table] = written
 
-        conn.execute(
-            "DELETE FROM member_registry WHERE member_id IN (SELECT member_id FROM incoming)"
-        )
         conn.execute("""
-            INSERT INTO member_registry
+            INSERT OR REPLACE INTO member_registry
             SELECT member_id, country, feed_date, source_file, record_no, run_id FROM incoming""")
     return stats
 

@@ -381,6 +381,14 @@ test-first in small commits. You can follow the history with `git log`.
   - The padding note was stale.
   - Several tests asserted too loosely; for example, a year check that would
     pass on a wrong month.
+- **What a final pass, testing the environment rather than the code, caught:**
+  `pyproject.toml` promised `duckdb>=1.1`, but on duckdb 1.1.0 four routing
+  tests failed. Before 1.2, DuckDB rejects deleting and re-inserting the same
+  primary key within one transaction, which is how updates and moves were
+  written. Routing now deletes a member only from countries they left, and
+  upserts into their current one. The suite passes on duckdb 1.1.0, 1.2.0 and
+  2.0.1. CI now runs Python 3.11–3.13, plus a job pinned to the minimum
+  versions.
 - **What I didn't take on trust:** every claim about the data comes from running
   the pipeline on the real sample files. The Snowflake SQL has not been run
   against an account, which is stated at the top of this file.
