@@ -124,3 +124,13 @@ class TestReadFlatFile:
             tmp_path, HEADER, "", "|D|Elena|223457|20101012|20121013|GLD|Sam|CA|USA|03051985|A", ""
         )
         assert len(read_flat_file(path).records) == 1
+
+
+def test_header_names_are_trimmed(tmp_path):
+    path = tmp_path / "members_20240115.txt"
+    path.write_text(
+        "|H| Member_Name | Member_Id |Enrollment_Date\n|D| Elena | 223457 |20101012\n",
+        encoding="utf-8",
+    )
+    record = read_flat_file(path).records[0]
+    assert (record.get("member_name"), record.get("member_id")) == ("Elena", "223457")

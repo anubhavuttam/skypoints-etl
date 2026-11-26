@@ -97,7 +97,7 @@ def read_flat_file(path: Path, spec: SourceSpec = FLAT_FILE) -> FlatFileResult:
 
 def _split(line: str) -> tuple[str, list[str]]:
     parts = line.lstrip("|").split("|")
-    return parts[0].strip().upper(), parts[1:]
+    return parts[0].strip().upper(), [p.strip() for p in parts[1:]]
 
 
 def _check_header(header: list[str]) -> None:

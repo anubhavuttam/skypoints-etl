@@ -146,7 +146,7 @@ def _check_country(raw: str | None, errors: list[str], warnings: list[str]) -> s
 
 
 def _check_post_code(value: str | None, errors: list[str]) -> None:
-    if value is not None and not value.isdigit():
+    if value is not None and not (value.isascii() and value.isdigit()):
         errors.append(f"post_code is not numeric: {value!r}")
 
 
@@ -169,7 +169,7 @@ def _check_member_id_shape(
 ) -> None:
     if member_id is None or namespace is not None:
         return
-    if member_id.isdigit() and len(member_id) < EXPECTED_MEMBER_ID_DIGITS:
+    if member_id.isascii() and member_id.isdigit() and len(member_id) < EXPECTED_MEMBER_ID_DIGITS:
         warnings.append(
             f"member_id shorter than {EXPECTED_MEMBER_ID_DIGITS} digits, possibly truncated: "
             f"{member_id!r}"

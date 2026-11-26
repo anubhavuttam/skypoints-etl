@@ -176,3 +176,7 @@ class TestImplausibleDates:
     def test_dob_before_1900_is_rejected(self):
         staged = stage(raw(dob="12311899"))
         assert any(e.startswith("dob is before 1900") for e in staged.errors)
+
+
+def test_non_ascii_digits_are_not_a_post_code():
+    assert any("post_code" in e for e in stage(raw(post_code="²")).errors)
