@@ -62,7 +62,9 @@ def read_flat_file(path: Path, spec: SourceSpec = FLAT_FILE) -> FlatFileResult:
             def reject(reason: str, line_no: int = line_no, line: str = line) -> None:
                 result.rejects.append(RawReject(spec.name, path.name, line_no, line, reason))
 
-            if record_type == "H":
+            if record_type == "H" and header is not None:
+                reject("duplicate header record")
+            elif record_type == "H":
                 header = fields
                 _check_header(header)
             elif record_type == "D":

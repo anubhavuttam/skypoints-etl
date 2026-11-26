@@ -83,6 +83,17 @@ class TestReadFlatFile:
         assert result.records == []
         assert "before header" in result.rejects[0].reason
 
+    def test_second_header_is_rejected_and_first_kept(self, tmp_path):
+        path = write(
+            tmp_path,
+            HEADER,
+            "|H|Member_Id|Member_Name|Enrollment_Date",
+            "|D|Elena|223457|20101012|20121013|GLD|Sam|CA|USA|03051985|A",
+        )
+        result = read_flat_file(path)
+        assert result.records[0].get("member_name") == "Elena"
+        assert result.rejects[0].reason == "duplicate header record"
+
     def test_header_missing_mandatory_column_fails_the_file(self, tmp_path):
         path = write(tmp_path, "|H|Member_Name|Enrollment_Date")
         with pytest.raises(ValueError, match="Member_Id"):
