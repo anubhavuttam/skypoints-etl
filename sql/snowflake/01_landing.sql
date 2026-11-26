@@ -1,0 +1,110 @@
+-- =============================================================================
+-- 01  Landing (raw) layer: DDL + ingestion
+-- Deliverable 1 (raw/landing DDL)
+--
+-- Design:
+--   * Everything lands as VARCHAR, exactly as received. Typing happens in staging,
+--     so a bad value never blocks a load and is never silently coerced.
+--   * Every row carries lineage: file name, row number, load time. The feed date
+--     is parsed from the file name in staging, because COPY transformations
+--     only allow a subset of SQL functions.
+--   * TRANSIENT tables: landing data is reproducible from the stage, so we skip
+--     Fail-safe storage costs on billions of rows per day.
+--   * Snowpipe auto-ingests files as they arrive; COPY tracks loaded files for
+--     64 days, so re-dropping a file does not double-load it.
+-- =============================================================================
+
+CREATE DATABASE IF NOT EXISTS skypoints;
+CREATE SCHEMA IF NOT EXISTS skypoints.landing;
+CREATE SCHEMA IF NOT EXISTS skypoints.staging;
+CREATE SCHEMA IF NOT EXISTS skypoints.core;
+USE SCHEMA skypoints.landing;
+
+-- File formats --------------------------------------------------------------
+-- Lines look like |H|...  or |D|... : the leading pipe makes $1 empty and the
+-- record type $2. Column-count mismatches must not abort the file; they are
+-- caught in staging.
+CREATE OR REPLACE FILE FORMAT ff_member_pipe
+  TYPE = CSV
+  FIELD_DELIMITER = '|'
+  SKIP_HEADER = 0
+  TRIM_SPACE = TRUE
+  EMPTY_FIELD_AS_NULL = TRUE
+  NULL_IF = ('', 'NULL', 'null', 'N/A')
+  ERROR_ON_COLUMN_COUNT_MISMATCH = FALSE
+  ENCODING = 'UTF8';
+
+CREATE OR REPLACE FILE FORMAT ff_redemption_json
+  TYPE = JSON
+  STRIP_OUTER_ARRAY = TRUE;   -- accepts one document, an array, or NDJSON
+
+-- External stage (bucket and integration names are placeholders) --------------
+CREATE STAGE IF NOT EXISTS stg_source_feeds
+  URL = 's3://skypoints-source-feeds/'
+  STORAGE_INTEGRATION = si_skypoints_feeds;
+
+-- Raw member profiles --------------------------------------------------------
+CREATE TRANSIENT TABLE IF NOT EXISTS raw_member (
+    record_type       VARCHAR,          -- 'H' header / 'D' detail
+    member_name       VARCHAR,
+    member_id         VARCHAR,
+    enrollment_date   VARCHAR,
+    last_flight_date  VARCHAR,
+    tier_code         VARCHAR,
+    agent_name        VARCHAR,
+    state             VARCHAR,
+    country           VARCHAR,
+    dob               VARCHAR,
+    is_active         VARCHAR,
+    post_code         VARCHAR,          -- in the layout, absent from the sample header
+    member_type       VARCHAR,          -- only some country extracts send this
+    source            VARCHAR      NOT NULL,
+    source_file       VARCHAR      NOT NULL,
+    record_no         NUMBER       NOT NULL,
+    loaded_at         TIMESTAMP_LTZ DEFAULT CURRENT_TIMESTAMP()
+);
+
+-- Raw redemption feed: one VARIANT document per member -------------------------
+CREATE TRANSIENT TABLE IF NOT EXISTS raw_redemption (
+    payload      VARIANT       NOT NULL,
+    source_file  VARCHAR       NOT NULL,
+    record_no    NUMBER        NOT NULL,
+    loaded_at    TIMESTAMP_LTZ DEFAULT CURRENT_TIMESTAMP()
+);
+
+-- Ingestion -------------------------------------------------------------------
+-- Column positions follow the sample header. A feed whose header differs gets
+-- its own pipe; the header row itself is landed and checked in 06_validations.
+CREATE PIPE IF NOT EXISTS pipe_member_flat_file AUTO_INGEST = TRUE AS
+COPY INTO raw_member (
+    record_type, member_name, member_id, enrollment_date, last_flight_date, tier_code,
+    agent_name, state, country, dob, is_active, source, source_file, record_no
+)
+FROM (
+    SELECT $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+           'flat_file',
+           METADATA$FILENAME,
+           METADATA$FILE_ROW_NUMBER
+    FROM @stg_source_feeds/members/
+)
+FILE_FORMAT = (FORMAT_NAME = 'ff_member_pipe')
+PATTERN = '.*members_[0-9]{8}\\.txt'
+ON_ERROR = CONTINUE;      -- bad lines are reported by VALIDATE / COPY_HISTORY, not fatal
+
+CREATE PIPE IF NOT EXISTS pipe_redemption AUTO_INGEST = TRUE AS
+COPY INTO raw_redemption (payload, source_file, record_no)
+FROM (
+    SELECT $1, METADATA$FILENAME, METADATA$FILE_ROW_NUMBER
+    FROM @stg_source_feeds/redemptions/
+)
+FILE_FORMAT = (FORMAT_NAME = 'ff_redemption_json')
+PATTERN = '.*redemptions_[0-9]{8}\\.json'
+ON_ERROR = CONTINUE;
+
+-- Lines that failed to parse during COPY land here for triage.
+CREATE OR REPLACE VIEW v_copy_errors AS
+SELECT file_name, first_error_message, first_error_line_number, error_count, last_load_time
+FROM TABLE(information_schema.copy_history(
+        table_name => 'RAW_MEMBER',
+        start_time => DATEADD(day, -7, CURRENT_TIMESTAMP())))
+WHERE error_count > 0;

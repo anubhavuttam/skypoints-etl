@@ -1,0 +1,150 @@
+-- =============================================================================
+-- 02  Staging layer: DDL + load with derived columns and DQ results
+-- Deliverables 1 (staging DDL), 2 (Age, Stale_Member), 5 (record-level checks)
+--
+-- Design:
+--   * Every landed detail row goes to staging, valid or not. dq_errors is an
+--     ARRAY of failed rules; is_valid = ARRAY_SIZE(dq_errors) = 0. Only valid
+--     rows are routed. Nothing is silently dropped.
+--   * TRY_TO_DATE never throws; a non-null input that yields NULL is a DQ error.
+--   * LPAD repairs compact dates that lost their leading zero through a numeric
+--     type (sample staging shows DOB 3051985).
+--   * Age and Stale_Member are computed against the FEED date, not
+--     CURRENT_DATE, so reprocessing a historical file gives the same answer.
+--   * Incremental: a stream on raw_member feeds this load, so each run only
+--     touches new rows.
+-- =============================================================================
+
+USE SCHEMA skypoints.staging;
+
+CREATE TRANSIENT TABLE IF NOT EXISTS stg_member (
+    member_id         VARCHAR,
+    member_name       VARCHAR,
+    enrollment_date   DATE,
+    last_flight_date  DATE,
+    tier_code         VARCHAR,
+    agent_name        VARCHAR,
+    state             VARCHAR,
+    country           VARCHAR,          -- normalized ISO 3166-1 alpha-3
+    post_code         VARCHAR,
+    dob               DATE,
+    is_active         VARCHAR,
+    member_type       VARCHAR,
+    age               NUMBER(3),        -- derived
+    stale_member      BOOLEAN,          -- derived: > 90 days since last flight
+    source            VARCHAR,
+    source_file       VARCHAR,
+    record_no         NUMBER,
+    feed_date         DATE,
+    run_id            VARCHAR,
+    is_valid          BOOLEAN,
+    dq_errors         ARRAY,
+    dq_warnings       ARRAY,
+    staged_at         TIMESTAMP_LTZ DEFAULT CURRENT_TIMESTAMP()
+)
+CLUSTER BY (feed_date);
+
+-- Country code aliases; add rows here, not CASE branches, when a feed changes.
+CREATE TABLE IF NOT EXISTS skypoints.core.ref_country (
+    alias       VARCHAR(10) PRIMARY KEY,
+    iso3        VARCHAR(3)  NOT NULL,
+    table_name  VARCHAR     NOT NULL
+);
+MERGE INTO skypoints.core.ref_country t
+USING (SELECT column1 alias, column2 iso3, column3 table_name FROM VALUES
+         ('USA','USA','TABLE_USA'), ('US','USA','TABLE_USA'),
+         ('IND','IND','TABLE_INDIA'), ('IN','IND','TABLE_INDIA'),
+         ('AUS','AUS','TABLE_AUSTRALIA'), ('AU','AUS','TABLE_AUSTRALIA'),
+         ('CAN','CAN','TABLE_CANADA'), ('CA','CAN','TABLE_CANADA'),
+         ('PHL','PHL','TABLE_PHILIPPINES'), ('PH','PHL','TABLE_PHILIPPINES'),
+         ('PHIL','PHL','TABLE_PHILIPPINES')) s
+ON t.alias = s.alias
+WHEN NOT MATCHED THEN INSERT VALUES (s.alias, s.iso3, s.table_name);
+
+CREATE STREAM IF NOT EXISTS skypoints.landing.raw_member_new
+  ON TABLE skypoints.landing.raw_member APPEND_ONLY = TRUE;
+
+-- Load ------------------------------------------------------------------------
+-- $run_id is set by the orchestrator (task / Airflow) for each batch.
+INSERT INTO stg_member (
+    member_id, member_name, enrollment_date, last_flight_date, tier_code, agent_name, state,
+    country, post_code, dob, is_active, member_type, age, stale_member, source, source_file,
+    record_no, feed_date, run_id, is_valid, dq_errors, dq_warnings
+)
+WITH src AS (
+    SELECT
+        r.* EXCLUDE (loaded_at),
+        TRY_TO_DATE(REGEXP_SUBSTR(r.source_file, '_([0-9]{8})\\.[A-Za-z0-9]+$', 1, 1, 'e', 1),
+                    'YYYYMMDD')  AS feed_date,
+        NULLIF(TRIM(r.member_name), '')  AS name_t,
+        NULLIF(TRIM(r.member_id), '')    AS id_t,
+        UPPER(TRIM(r.tier_code))         AS tier_t,
+        UPPER(TRIM(r.country))           AS country_t,
+        -- Flat file: dates YYYYMMDD, DOB MMDDYYYY (assumption, see README).
+        TRY_TO_DATE(LPAD(r.enrollment_date, 8, '0'), 'YYYYMMDD')  AS enroll_d,
+        TRY_TO_DATE(LPAD(r.last_flight_date, 8, '0'), 'YYYYMMDD') AS flight_d,
+        TRY_TO_DATE(LPAD(r.dob, 8, '0'), 'MMDDYYYY')              AS dob_d
+    FROM skypoints.landing.raw_member_new r
+    WHERE r.record_type = 'D'
+),
+typed AS (
+    SELECT s.*, c.iso3
+    FROM src s
+    LEFT JOIN skypoints.core.ref_country c ON c.alias = s.country_t
+)
+SELECT
+    id_t, name_t, enroll_d, flight_d, tier_t,
+    NULLIF(TRIM(agent_name), ''), UPPER(TRIM(state)), iso3, NULLIF(TRIM(post_code), ''),
+    dob_d, UPPER(TRIM(is_active)), UPPER(TRIM(member_type)),
+    -- Age in full years on the feed date (MONTHS_BETWEEN handles birthdays correctly;
+    -- DATEDIFF(year, ...) would count calendar-year boundaries instead).
+    IFF(dob_d IS NULL, NULL, FLOOR(MONTHS_BETWEEN(feed_date, dob_d) / 12)),
+    IFF(flight_d IS NULL, NULL, DATEDIFF(day, flight_d, feed_date) > 90),
+    source, source_file, record_no, feed_date, $run_id,
+    ARRAY_SIZE(errs) = 0,
+    errs,
+    warns
+FROM (
+    SELECT t.*,
+        ARRAY_CONSTRUCT_COMPACT(
+            IFF(name_t IS NULL, 'member_name is mandatory', NULL),
+            IFF(id_t   IS NULL, 'member_id is mandatory', NULL),
+            IFF(enrollment_date IS NULL, 'enrollment_date is mandatory', NULL),
+            IFF(enrollment_date IS NOT NULL AND enroll_d IS NULL, 'enrollment_date: invalid date', NULL),
+            IFF(last_flight_date IS NOT NULL AND flight_d IS NULL, 'last_flight_date: invalid date', NULL),
+            IFF(dob IS NOT NULL AND dob_d IS NULL, 'dob: invalid date', NULL),
+            IFF(feed_date IS NULL, 'feed_date: file name has no valid YYYYMMDD', NULL),
+            IFF(country_t IS NULL, 'country is required to route the member', NULL),
+            IFF(country_t IS NOT NULL AND iso3 IS NULL, 'country is not a known country code', NULL),
+            IFF(LENGTH(name_t) > 255, 'member_name exceeds 255 characters', NULL),
+            IFF(LENGTH(id_t) > 18, 'member_id exceeds 18 characters', NULL),
+            IFF(LENGTH(tier_t) > 5, 'tier_code exceeds 5 characters', NULL),
+            IFF(LENGTH(TRIM(state)) > 5, 'state exceeds 5 characters', NULL),
+            IFF(LENGTH(TRIM(is_active)) > 1, 'is_active exceeds 1 characters', NULL),
+            IFF(post_code IS NOT NULL AND TRY_TO_NUMBER(post_code) IS NULL, 'post_code is not numeric', NULL),
+            IFF(dob_d > feed_date, 'dob is after the feed date', NULL),
+            IFF(enroll_d > feed_date, 'enrollment_date is after the feed date', NULL),
+            IFF(flight_d > feed_date, 'last_flight_date is after the feed date', NULL),
+            IFF(flight_d < enroll_d, 'last_flight_date is before enrollment', NULL)
+        ) AS errs,
+        ARRAY_CONSTRUCT_COMPACT(
+            IFF(iso3 IS NOT NULL AND iso3 <> country_t, 'country code normalized', NULL),
+            IFF(id_t RLIKE '[0-9]{1,5}', 'member_id shorter than 6 digits, possibly truncated', NULL),
+            IFF(tier_t NOT IN ('SLV', 'GLD', 'PLT'), 'tier_code is not a known tier', NULL),
+            IFF(UPPER(TRIM(is_active)) NOT IN ('A', 'I'), 'is_active is not A or I', NULL),
+            IFF(FLOOR(MONTHS_BETWEEN(feed_date, dob_d) / 12) > 120, 'age is implausible', NULL)
+        ) AS warns
+    FROM typed t
+);
+
+-- Within-file duplicate keys (set-level rule) -----------------------------------
+UPDATE stg_member s
+SET dq_warnings = ARRAY_APPEND(s.dq_warnings, 'duplicate member_id in file')
+FROM (
+    SELECT source_file, member_id
+    FROM stg_member
+    WHERE run_id = $run_id AND member_id IS NOT NULL
+    GROUP BY 1, 2
+    HAVING COUNT(*) > 1
+) d
+WHERE s.run_id = $run_id AND s.source_file = d.source_file AND s.member_id = d.member_id;
