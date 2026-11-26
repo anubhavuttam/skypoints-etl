@@ -11,7 +11,7 @@ The deliverables exist in two forms that implement the same rules:
 | | What it is | Status |
 |---|---|---|
 | [`sql/snowflake/`](sql/snowflake) | The production design: DDL, loads, routing and checks for Snowflake | Written for Snowflake; **not executed against a Snowflake account** |
-| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 140 tests, 98% coverage, runs on a laptop |
+| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 152 tests, 98% coverage, runs on a laptop |
 
 The DuckDB version exists so the logic can be demonstrated and tested end to end
 without a cloud account; the Snowflake files are what would be deployed.
@@ -26,7 +26,7 @@ python -m venv .venv
 .venv/Scripts/activate            # Windows; use .venv/bin/activate elsewhere
 pip install -e ".[dev]"
 
-pytest                            # 140 tests
+pytest                            # 152 tests
 skypoints run data/sample --db out/skypoints.duckdb
 ```
 
@@ -335,6 +335,16 @@ test-first in small commits. You can follow the history with `git log`.
   for 29 February birthdays. Both are fixed: the SQL age formula was checked
   against Python on edge cases through DuckDB, which counts year boundaries the
   same way Snowflake does.
+- **What a fourth pass, reading every file top to bottom, caught:**
+  - "Latest record" was ranked by last-flight date before the file. With two
+    drops on the same day, which the HHMMSSTT file spec allows, a later
+    correction could lose to the earlier file.
+  - An earlier same-day drop arriving late could overwrite newer data.
+  - A transaction updated from PENDING to COMPLETED was counted twice in DuckDB.
+    In Snowflake, a late older feed could revert it.
+  - Malformed JSON shapes crashed the reader.
+
+  Each was reproduced first, then fixed with tests in both Python and SQL.
 - **What I didn't take on trust:** every claim about the data comes from running
   the pipeline on the real sample files. The Snowflake SQL has not been run
   against an account, which is stated at the top of this file.
