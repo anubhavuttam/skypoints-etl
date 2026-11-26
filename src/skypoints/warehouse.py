@@ -1,0 +1,298 @@
+"""Local warehouse on DuckDB: landing -> staging -> per-country targets.
+
+This mirrors ``sql/snowflake`` so the full pipeline can be run and tested on a
+laptop. The routing SQL is the same shape as the Snowflake version (QUALIFY +
+delete/insert driven by a member registry).
+
+Routing rules
+-------------
+* Only rows that passed staging validation are routed.
+* Within a run, the latest record per member wins: newest feed_date, then newest
+  last_flight_date, then the later file / later line.
+* Against what is already loaded, an incoming record wins if its feed_date is the
+  same or newer than the registered one. An older file arriving late does not
+  overwrite newer data; it is counted as ``skipped_out_of_order``.
+* A member who moved country is deleted from the old country table and inserted
+  into the new one, in one transaction, so they are never in two tables.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+
+import duckdb
+
+from skypoints.countries import COUNTRIES, target_table_for
+from skypoints.models import MEMBER_FIELDS, RawMember, RawReject, StagedMember
+from skypoints.redemptions import Redemption
+
+# (name, target type, NOT NULL in target). Staging uses the same columns but
+# unconstrained, because it must hold the invalid rows too.
+_MEMBER_COLUMNS: tuple[tuple[str, str, bool], ...] = (
+    ("member_id", "VARCHAR(18)", True),
+    ("member_name", "VARCHAR(255)", True),
+    ("enrollment_date", "DATE", True),
+    ("last_flight_date", "DATE", False),
+    ("tier_code", "VARCHAR(5)", False),
+    ("agent_name", "VARCHAR(255)", False),
+    ("state", "VARCHAR(5)", False),
+    ("country", "VARCHAR(5)", True),
+    ("post_code", "VARCHAR(5)", False),
+    ("dob", "DATE", False),
+    ("is_active", "VARCHAR(1)", False),
+    ("member_type", "VARCHAR(1)", False),
+    ("age", "INTEGER", False),
+    ("stale_member", "BOOLEAN", False),
+    ("source", "VARCHAR", True),
+    ("source_file", "VARCHAR", True),
+    ("record_no", "INTEGER", True),
+    ("feed_date", "DATE", True),
+    ("run_id", "VARCHAR", True),
+)
+
+_TARGET_COLUMNS = ",\n".join(
+    f"{name} {typ}{' NOT NULL' if required else ''}{' PRIMARY KEY' if name == 'member_id' else ''}"
+    for name, typ, required in _MEMBER_COLUMNS
+)
+_STAGING_COLUMNS = ",\n".join(f"{name} {typ.split('(')[0]}" for name, typ, _ in _MEMBER_COLUMNS)
+_TARGET_SELECT = ", ".join(name for name, _, _ in _MEMBER_COLUMNS)
+
+
+def create_schema(conn: duckdb.DuckDBPyConnection) -> None:
+    raw_cols = ",\n".join(f"{name} VARCHAR" for name in MEMBER_FIELDS)
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS raw_member (
+            run_id VARCHAR NOT NULL, source VARCHAR NOT NULL, source_file VARCHAR NOT NULL,
+            record_no INTEGER NOT NULL, feed_date DATE NOT NULL,
+            {raw_cols},
+            loaded_at TIMESTAMP DEFAULT current_timestamp
+        )""")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS raw_reject (
+            run_id VARCHAR NOT NULL, source VARCHAR NOT NULL, source_file VARCHAR NOT NULL,
+            record_no INTEGER NOT NULL, raw_line VARCHAR, reason VARCHAR NOT NULL,
+            loaded_at TIMESTAMP DEFAULT current_timestamp
+        )""")
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS stg_member (
+            {_STAGING_COLUMNS},
+            is_valid BOOLEAN NOT NULL,
+            dq_errors VARCHAR[],
+            dq_warnings VARCHAR[]
+        )""")
+    for iso3 in COUNTRIES:
+        conn.execute(f"CREATE TABLE IF NOT EXISTS {target_table_for(iso3)} ({_TARGET_COLUMNS})")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS member_registry (
+            member_id VARCHAR(18) PRIMARY KEY, country VARCHAR(5) NOT NULL,
+            feed_date DATE NOT NULL, source_file VARCHAR NOT NULL, record_no INTEGER NOT NULL,
+            run_id VARCHAR NOT NULL
+        )""")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS redemption (
+            run_id VARCHAR NOT NULL, source_file VARCHAR NOT NULL, record_no INTEGER NOT NULL,
+            member_id VARCHAR(18) NOT NULL, feed_date DATE, txn_id VARCHAR, txn_date DATE,
+            partner VARCHAR, miles_redeemed BIGINT, status VARCHAR,
+            is_valid BOOLEAN NOT NULL, dq_errors VARCHAR[]
+        )""")
+    union = "\nUNION ALL\n".join(
+        f"SELECT {_TARGET_SELECT} FROM {target_table_for(c)}" for c in COUNTRIES
+    )
+    conn.execute(f"CREATE OR REPLACE VIEW v_member_current AS {union}")
+    conn.execute("""
+        CREATE OR REPLACE VIEW v_member_redemption AS
+        SELECT r.txn_id, r.txn_date, r.partner, r.miles_redeemed, r.status,
+               r.member_id, m.member_name, m.country, m.tier_code, m.stale_member,
+               (m.member_id IS NULL) AS orphan_redemption
+        FROM redemption r
+        LEFT JOIN v_member_current m USING (member_id)
+        WHERE r.is_valid""")
+
+
+def load_members(
+    conn: duckdb.DuckDBPyConnection,
+    run_id: str,
+    raws: Sequence[RawMember],
+    rejects: Sequence[RawReject],
+    staged: Sequence[StagedMember],
+) -> None:
+    """Land raw rows, rejects and staged rows. Re-loading a file replaces it."""
+    files = sorted({r.source_file for r in raws} | {r.source_file for r in rejects})
+    with _transaction(conn):
+        for table in ("raw_member", "raw_reject", "stg_member"):
+            conn.executemany(f"DELETE FROM {table} WHERE source_file = ?", [[f] for f in files])
+        if raws:
+            cols = ", ".join(MEMBER_FIELDS)
+            marks = ", ".join("?" * (5 + len(MEMBER_FIELDS)))
+            conn.executemany(
+                f"INSERT INTO raw_member (run_id, source, source_file, record_no, feed_date, "
+                f"{cols}) VALUES ({marks})",
+                [
+                    [run_id, r.source, r.source_file, r.record_no, r.feed_date]
+                    + [r.get(f) for f in MEMBER_FIELDS]
+                    for r in raws
+                ],
+            )
+        if rejects:
+            conn.executemany(
+                "INSERT INTO raw_reject (run_id, source, source_file, record_no, raw_line, reason)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    [run_id, r.source, r.source_file, r.record_no, r.raw_line, r.reason]
+                    for r in rejects
+                ],
+            )
+        if staged:
+            conn.executemany(
+                f"INSERT INTO stg_member ({_TARGET_SELECT}, is_valid, dq_errors, dq_warnings) "
+                f"VALUES ({', '.join('?' * 22)})",
+                [_staged_row(s, run_id) for s in staged],
+            )
+
+
+@dataclass
+class RoutingStats:
+    routed: dict[str, int] = field(default_factory=dict)  # target table -> rows written
+    moved: int = 0
+    skipped_out_of_order: int = 0
+    superseded_in_run: int = 0
+
+
+def route_members(conn: duckdb.DuckDBPyConnection, run_id: str) -> RoutingStats:
+    stats = RoutingStats()
+    with _transaction(conn):
+        conn.execute(
+            f"""
+            CREATE OR REPLACE TEMP TABLE batch_winner AS
+            SELECT {_TARGET_SELECT}
+            FROM stg_member
+            WHERE run_id = ? AND is_valid
+            QUALIFY ROW_NUMBER() OVER (
+                PARTITION BY member_id
+                ORDER BY feed_date DESC, last_flight_date DESC NULLS LAST,
+                         source_file DESC, record_no DESC
+            ) = 1""",
+            [run_id],
+        )
+        valid_in_run = conn.execute(
+            "SELECT count(*) FROM stg_member WHERE run_id = ? AND is_valid", [run_id]
+        ).fetchone()[0]
+        winners = conn.execute("SELECT count(*) FROM batch_winner").fetchone()[0]
+        stats.superseded_in_run = valid_in_run - winners
+
+        conn.execute("""
+            CREATE OR REPLACE TEMP TABLE incoming AS
+            SELECT w.*, r.country AS previous_country
+            FROM batch_winner w
+            LEFT JOIN member_registry r USING (member_id)
+            WHERE r.member_id IS NULL OR w.feed_date >= r.feed_date""")
+        stats.skipped_out_of_order = (
+            winners - conn.execute("SELECT count(*) FROM incoming").fetchone()[0]
+        )
+        stats.moved = conn.execute(
+            "SELECT count(*) FROM incoming "
+            "WHERE previous_country IS NOT NULL AND previous_country <> country"
+        ).fetchone()[0]
+
+        for iso3 in COUNTRIES:
+            table = target_table_for(iso3)
+            conn.execute(f"DELETE FROM {table} WHERE member_id IN (SELECT member_id FROM incoming)")
+            conn.execute(
+                f"INSERT INTO {table} SELECT {_TARGET_SELECT} FROM incoming WHERE country = ?",
+                [iso3],
+            )
+            written = conn.execute(
+                "SELECT count(*) FROM incoming WHERE country = ?", [iso3]
+            ).fetchone()[0]
+            if written:
+                stats.routed[table] = written
+
+        conn.execute(
+            "DELETE FROM member_registry WHERE member_id IN (SELECT member_id FROM incoming)"
+        )
+        conn.execute("""
+            INSERT INTO member_registry
+            SELECT member_id, country, feed_date, source_file, record_no, run_id FROM incoming""")
+    return stats
+
+
+def load_redemptions(
+    conn: duckdb.DuckDBPyConnection,
+    run_id: str,
+    rows: Iterable[Redemption],
+    rejects: Sequence[RawReject] = (),
+) -> None:
+    rows = list(rows)
+    files = sorted({r.source_file for r in rows} | {r.source_file for r in rejects})
+    with _transaction(conn):
+        for table in ("redemption", "raw_reject"):
+            conn.executemany(f"DELETE FROM {table} WHERE source_file = ?", [[f] for f in files])
+        if rows:
+            conn.executemany(
+                "INSERT INTO redemption VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    [
+                        run_id,
+                        r.source_file,
+                        r.record_no,
+                        r.member_id,
+                        r.feed_date,
+                        r.txn_id,
+                        r.txn_date,
+                        r.partner,
+                        r.miles_redeemed,
+                        r.status,
+                        r.is_valid,
+                        r.errors,
+                    ]
+                    for r in rows
+                ],
+            )
+        if rejects:
+            conn.executemany(
+                "INSERT INTO raw_reject (run_id, source, source_file, record_no, raw_line, reason)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    [run_id, r.source, r.source_file, r.record_no, r.raw_line, r.reason]
+                    for r in rejects
+                ],
+            )
+
+
+def _staged_row(s: StagedMember, run_id: str) -> list[object]:
+    return [
+        s.member_id,
+        s.member_name,
+        s.enrollment_date,
+        s.last_flight_date,
+        s.tier_code,
+        s.agent_name,
+        s.state,
+        s.country,
+        s.post_code,
+        s.dob,
+        s.is_active,
+        s.member_type,
+        s.age,
+        s.stale_member,
+        s.source,
+        s.source_file,
+        s.record_no,
+        s.feed_date,
+        run_id,
+        s.is_valid,
+        s.errors,
+        s.warnings,
+    ]
+
+
+class _transaction:
+    def __init__(self, conn: duckdb.DuckDBPyConnection) -> None:
+        self.conn = conn
+
+    def __enter__(self) -> None:
+        self.conn.execute("BEGIN TRANSACTION")
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.conn.execute("ROLLBACK" if exc_type else "COMMIT")
