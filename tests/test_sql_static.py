@@ -90,7 +90,11 @@ def test_every_column_reference_resolves():
         if isinstance(stmt, exp.Use):
             current = stmt.this.name.lower()
             continue
-        is_ctas = isinstance(stmt, exp.Create) and stmt.expression is not None
+        is_ctas = (
+            isinstance(stmt, exp.Create)
+            and stmt.kind in ("TABLE", "VIEW")  # not FUNCTION: its body is not a query
+            and stmt.expression is not None
+        )
         is_view = isinstance(stmt, exp.Create) and stmt.kind == "VIEW"
         if not (is_ctas or isinstance(stmt, (exp.Insert, exp.Merge, exp.Delete, exp.Update))):
             continue
@@ -211,5 +215,24 @@ def test_null_tokens_split_like_python():
 
 def test_redemption_merge_never_inserts_a_null_member_id():
     merge = TEXTS["05_redemptions.sql"].split("MERGE INTO redemption", 1)[1]
-    assert "NULLIF(TRIM(r.payload:member_id::VARCHAR), '') IS NOT NULL" in merge
+    assert "NULLIF(TRIM(scalar_text(r.payload:member_id)), '') IS NOT NULL" in merge
     assert "'feed_date is mandatory'" in merge
+
+
+def test_header_check_is_one_row_per_file():
+    hdr = TEXTS["02_staging.sql"].split("hdr AS (", 1)[1].split("src AS (", 1)[0]
+    assert "GROUP BY source_file" in hdr  # a duplicated header must not multiply rows
+    assert "COUNT(*) = 1" in hdr
+
+
+def test_json_values_are_cast_only_when_scalar():
+    # VARIANT::VARCHAR on an object/array raises and would fail the whole MERGE.
+    for name in ("05_redemptions.sql", "06_validations.sql"):
+        code = re.sub(r"--[^\n]*", "", TEXTS[name])
+        raw_casts = re.findall(r"(?:f\.value|payload|txn):\w+::(?:VARCHAR|NUMBER)", code)
+        assert raw_casts == [], (name, raw_casts)
+
+
+def test_sql_duplicate_member_id_warning_ignores_rejected_rows():
+    update = TEXTS["02_staging.sql"].split("UPDATE stg_member s", 1)[1]
+    assert update.count("is_valid") >= 2

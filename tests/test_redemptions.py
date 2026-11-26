@@ -169,3 +169,12 @@ class TestReviewFindings:
         path = tmp_path / "r.json"
         path.write_text(json.dumps(doc(member_id=223457)))
         assert read_redemptions(path).rows[0].member_id == "223457"
+
+
+@pytest.mark.parametrize("bad", [{"id": "RX9"}, ["RX9"]])
+def test_non_scalar_txn_id_is_missing_not_stringified(tmp_path, bad):
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(doc(redemptions=[txn(txn_id=bad)])))
+    row = read_redemptions(path).rows[0]
+    assert row.txn_id is None
+    assert "txn_id is mandatory" in row.errors

@@ -96,14 +96,18 @@ hdr AS (
     -- COPY maps by position, so a file whose columns are reordered or renamed
     -- would load into the wrong fields. Its header must match the layout
     -- exactly (Python maps by name and quarantines such files instead).
+    -- One row per file: a duplicated header must not multiply the detail rows
+    -- in the join below, and it fails the check (COUNT(*) = 1).
     SELECT source_file,
-           member_name = 'Member_Name' AND member_id = 'Member_Id'
-           AND enrollment_date = 'Enrollment_Date' AND last_flight_date = 'Last_Flight_Date'
-           AND tier_code = 'Tier_Code' AND agent_name = 'Agent_Name' AND state = 'State'
-           AND country = 'Country' AND dob = 'DOB' AND is_active = 'Is_Active'
-           AND overflow IS NULL                                        AS header_ok
+           COUNT(*) = 1 AND BOOLAND_AGG(COALESCE(
+               member_name = 'Member_Name' AND member_id = 'Member_Id'
+               AND enrollment_date = 'Enrollment_Date' AND last_flight_date = 'Last_Flight_Date'
+               AND tier_code = 'Tier_Code' AND agent_name = 'Agent_Name' AND state = 'State'
+               AND country = 'Country' AND dob = 'DOB' AND is_active = 'Is_Active'
+               AND overflow IS NULL, FALSE))                           AS header_ok
     FROM skypoints.landing.raw_member_new
     WHERE record_type = 'H'
+    GROUP BY source_file
 ),
 src AS (
     SELECT
@@ -200,8 +204,9 @@ SET dq_warnings = ARRAY_APPEND(s.dq_warnings, 'duplicate member_id in file')
 FROM (
     SELECT source_file, member_id
     FROM stg_member
-    WHERE run_id = $run_id AND member_id IS NOT NULL
+    WHERE run_id = $run_id AND member_id IS NOT NULL AND is_valid  -- as in Python
     GROUP BY 1, 2
     HAVING COUNT(*) > 1
 ) d
-WHERE s.run_id = $run_id AND s.source_file = d.source_file AND s.member_id = d.member_id;
+WHERE s.run_id = $run_id AND s.source_file = d.source_file AND s.member_id = d.member_id
+  AND s.is_valid;

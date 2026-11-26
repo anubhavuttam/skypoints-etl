@@ -38,28 +38,35 @@ CREATE TABLE IF NOT EXISTS redemption (
 )
 CLUSTER BY (txn_date);
 
+-- VARIANT::VARCHAR raises on an object or array, and one such value would fail
+-- the whole MERGE. Every JSON field is read through this: scalars become text,
+-- objects/arrays become NULL (and then fail the relevant DQ rule).
+CREATE OR REPLACE FUNCTION scalar_text(v VARIANT)
+  RETURNS VARCHAR
+  AS 'IFF(IS_OBJECT(v) OR IS_ARRAY(v), NULL, v::VARCHAR)';
+
 MERGE INTO redemption t
 USING (
     WITH flat AS (
         SELECT
             f.value                                                   AS txn,
-            f.value:txn_id::VARCHAR                                   AS txn_id,
-            r.payload:member_id::VARCHAR                              AS member_id,
-            TRY_TO_DATE(f.value:txn_date::VARCHAR, 'YYYYMMDD')        AS txn_date,
-            f.value:partner::VARCHAR                                  AS partner,
-            TRY_TO_NUMBER(f.value:miles_redeemed::VARCHAR)            AS miles_redeemed,
-            UPPER(f.value:status::VARCHAR)                            AS status,
-            TRY_TO_DATE(r.payload:feed_date::VARCHAR, 'YYYYMMDD')     AS feed_date,
+            scalar_text(f.value:txn_id)                               AS txn_id,
+            scalar_text(r.payload:member_id)                          AS member_id,
+            TRY_TO_DATE(scalar_text(f.value:txn_date), 'YYYYMMDD')    AS txn_date,
+            scalar_text(f.value:partner)                              AS partner,
+            TRY_TO_NUMBER(scalar_text(f.value:miles_redeemed))        AS miles_redeemed,
+            UPPER(scalar_text(f.value:status))                        AS status,
+            TRY_TO_DATE(scalar_text(r.payload:feed_date), 'YYYYMMDD') AS feed_date,
             r.source_file,
             r.record_no,
-            COUNT(*) OVER (PARTITION BY f.value:txn_id::VARCHAR)      AS copies_in_file
+            COUNT(*) OVER (PARTITION BY scalar_text(f.value:txn_id))  AS copies_in_file
         FROM skypoints.landing.raw_redemption r,
              LATERAL FLATTEN(input => r.payload:redemptions) f
         WHERE r.source_file = $source_file
           AND IS_ARRAY(r.payload:redemptions)       -- other shapes: see 06_validations
           -- redemption.member_id is NOT NULL: one document without it would fail
           -- the whole MERGE. Such documents are counted in 06_validations.
-          AND NULLIF(TRIM(r.payload:member_id::VARCHAR), '') IS NOT NULL
+          AND NULLIF(TRIM(scalar_text(r.payload:member_id)), '') IS NOT NULL
           AND IS_OBJECT(f.value)
     )
     SELECT flat.* EXCLUDE (txn, copies_in_file),
@@ -68,7 +75,9 @@ USING (
             IFF(feed_date IS NULL, 'feed_date is mandatory', NULL),
             IFF(txn_date IS NULL, 'txn_date: invalid date', NULL),
             IFF(txn_date > feed_date, 'txn_date is after the feed date', NULL),
-            IFF(TYPEOF(txn:miles_redeemed) <> 'INTEGER' OR txn:miles_redeemed::NUMBER < 0,
+            -- No cast that can raise: OR is not guaranteed to short-circuit.
+            IFF(IFF(TYPEOF(txn:miles_redeemed) = 'INTEGER',
+                    COALESCE(miles_redeemed < 0, TRUE), TRUE),
                 'miles_redeemed must be a non-negative integer', NULL),
             IFF(status IS NULL OR status NOT IN ('COMPLETED', 'PENDING', 'CANCELLED', 'REVERSED'),
                 'status is not a known status', NULL),
