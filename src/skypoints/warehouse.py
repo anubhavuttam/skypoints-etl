@@ -151,7 +151,7 @@ def load_members(
     files = sorted({r.source_file for r in raws} | {r.source_file for r in rejects})
     with _transaction(conn):
         for table in ("raw_member", "raw_reject", "stg_member"):
-            conn.executemany(f"DELETE FROM {table} WHERE source_file = ?", [[f] for f in files])
+            _delete_files(conn, table, files)
         if raws:
             cols = ", ".join(MEMBER_FIELDS)
             marks = ", ".join("?" * (5 + len(MEMBER_FIELDS)))
@@ -265,7 +265,7 @@ def load_redemptions(
     files = sorted({r.source_file for r in rows} | {r.source_file for r in rejects})
     with _transaction(conn):
         for table in ("redemption", "raw_reject"):
-            conn.executemany(f"DELETE FROM {table} WHERE source_file = ?", [[f] for f in files])
+            _delete_files(conn, table, files)
         if rows:
             conn.executemany(
                 "INSERT INTO redemption VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -425,6 +425,14 @@ def _staged_row(s: StagedMember, run_id: str) -> list[object]:
         s.errors,
         s.warnings,
     ]
+
+
+def _delete_files(conn: duckdb.DuckDBPyConnection, table: str, files: list[str]) -> None:
+    """Remove a file's earlier rows so a reload replaces them. No-op for no files:
+    duckdb 2.x rejects executemany with an empty parameter list, and a run can
+    legitimately have no files of a kind (e.g. only the redemption feed arrived)."""
+    if files:
+        conn.executemany(f"DELETE FROM {table} WHERE source_file = ?", [[f] for f in files])
 
 
 class _transaction:

@@ -181,3 +181,20 @@ def test_query_output_survives_a_cp1252_console(tmp_path, monkeypatch):
     sys.stdout.flush()
     text = buffer.getvalue().decode("cp1252")
     assert "member_id" in text and "Nora" in text and "22345" in text
+
+
+class TestPartialArrivals:
+    """The two feeds arrive independently; a run may have only one, or nothing."""
+
+    def test_run_with_only_the_redemption_feed(self, tmp_path):
+        import shutil
+
+        shutil.copy(SAMPLE / "redemptions_20240115.json", tmp_path)
+        report = run(duckdb.connect(":memory:"), tmp_path)
+        assert report.members.total == 0
+        assert report.redemptions_valid == 2
+
+    def test_run_with_an_empty_directory(self, tmp_path):
+        report = run(duckdb.connect(":memory:"), tmp_path)
+        assert (report.members.total, report.redemptions_valid) == (0, 0)
+        assert report.invariant_violations == {}
