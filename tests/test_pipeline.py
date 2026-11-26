@@ -238,3 +238,31 @@ def test_raw_reject_count_is_lines_only_files_listed_separately(tmp_path):
     report = run(duckdb.connect(":memory:"), tmp_path)
     assert report.raw_rejects == 0
     assert len(report.files_rejected) == 1
+
+
+class TestCorruptResend:
+    """A re-sent file that cannot be read must not erase what its earlier copy loaded."""
+
+    def setup_dir(self, tmp_path):
+        import shutil
+
+        shutil.copy(SAMPLE / "members_20240115.txt", tmp_path)
+        shutil.copy(SAMPLE / "redemptions_20240115.json", tmp_path)
+        conn = duckdb.connect(":memory:")
+        run(conn, tmp_path)
+        return conn
+
+    def test_corrupt_redemption_resend_keeps_the_loaded_transactions(self, tmp_path):
+        conn = self.setup_dir(tmp_path)
+        (tmp_path / "redemptions_20240115.json").write_bytes(b"\xff\xfe corrupt")
+        report = run(conn, tmp_path)
+        assert [f for f, _ in report.files_rejected] == ["redemptions_20240115.json"]
+        assert count(conn, "v_member_redemption") == 2
+
+    def test_corrupt_members_resend_keeps_landing_and_staging_lineage(self, tmp_path):
+        conn = self.setup_dir(tmp_path)
+        (tmp_path / "members_20240115.txt").write_text("|H|Member_Name\n", encoding="utf-8")
+        run(conn, tmp_path)
+        assert count(conn, "raw_member") == 5
+        assert count(conn, "stg_member") == 5
+        assert count(conn, "v_member_current") == 5

@@ -254,3 +254,8 @@ def test_copy_errors_cover_both_landing_tables():
     view = TEXTS["01_landing.sql"].split("CREATE OR REPLACE VIEW v_copy_errors", 1)[1]
     assert "'RAW_MEMBER'" in view and "'RAW_REDEMPTION'" in view
     assert "v_copy_errors" in TEXTS["06_validations.sql"]
+
+
+def test_member_id_filter_matches_python_types():
+    merge = TEXTS["05_redemptions.sql"].split("MERGE INTO redemption", 1)[1]
+    assert "IS_VARCHAR(r.payload:member_id) OR IS_INTEGER(r.payload:member_id)" in merge

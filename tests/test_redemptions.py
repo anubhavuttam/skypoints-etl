@@ -178,3 +178,9 @@ def test_non_scalar_txn_id_is_missing_not_stringified(tmp_path, bad):
     row = read_redemptions(path).rows[0]
     assert row.txn_id is None
     assert "txn_id is mandatory" in row.errors
+
+
+def test_boolean_txn_id_is_missing(tmp_path):
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(doc(redemptions=[txn(txn_id=True)])))
+    assert "txn_id is mandatory" in read_redemptions(path).rows[0].errors

@@ -148,7 +148,7 @@ def load_members(
     staged: Sequence[StagedMember],
 ) -> None:
     """Land raw rows, rejects and staged rows. Re-loading a file replaces it."""
-    files = sorted({r.source_file for r in raws} | {r.source_file for r in rejects})
+    files = _files_read(raws, rejects)
     with _transaction(conn):
         for table in ("raw_member", "raw_reject", "stg_member"):
             _delete_files(conn, table, files)
@@ -262,7 +262,7 @@ def load_redemptions(
     rejects: Sequence[RawReject] = (),
 ) -> None:
     rows = list(rows)
-    files = sorted({r.source_file for r in rows} | {r.source_file for r in rejects})
+    files = _files_read(rows, rejects)
     with _transaction(conn):
         for table in ("redemption", "raw_reject"):
             _delete_files(conn, table, files)
@@ -425,6 +425,15 @@ def _staged_row(s: StagedMember, run_id: str) -> list[object]:
         s.errors,
         s.warnings,
     ]
+
+
+def _files_read(rows: Iterable, rejects: Sequence[RawReject]) -> list[str]:
+    """Files whose earlier rows this load replaces: those actually read now.
+
+    A file quarantined whole (reject with record_no 0) was not read, so its
+    earlier good load must stay; only its reject is added."""
+    read = {r.source_file for r in rows} | {r.source_file for r in rejects if r.record_no}
+    return sorted(read)
 
 
 def _delete_files(conn: duckdb.DuckDBPyConnection, table: str, files: list[str]) -> None:

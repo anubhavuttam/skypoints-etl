@@ -43,7 +43,7 @@ CLUSTER BY (txn_date);
 -- objects/arrays become NULL (and then fail the relevant DQ rule).
 CREATE OR REPLACE FUNCTION scalar_text(v VARIANT)
   RETURNS VARCHAR
-  AS 'IFF(IS_OBJECT(v) OR IS_ARRAY(v), NULL, v::VARCHAR)';
+  AS 'IFF(IS_OBJECT(v) OR IS_ARRAY(v) OR IS_BOOLEAN(v), NULL, v::VARCHAR)';
 
 MERGE INTO redemption t
 USING (
@@ -66,6 +66,7 @@ USING (
           AND IS_ARRAY(r.payload:redemptions)       -- other shapes: see 06_validations
           -- redemption.member_id is NOT NULL: one document without it would fail
           -- the whole MERGE. Such documents are counted in 06_validations.
+          AND (IS_VARCHAR(r.payload:member_id) OR IS_INTEGER(r.payload:member_id))  -- as Python
           AND NULLIF(TRIM(scalar_text(r.payload:member_id)), '') IS NOT NULL
           AND IS_OBJECT(f.value)
     )

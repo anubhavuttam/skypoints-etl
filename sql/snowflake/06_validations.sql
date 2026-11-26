@@ -139,7 +139,8 @@ FROM redemption WHERE NOT is_valid
 UNION ALL
 SELECT 'report', 'redemption document without member_id or with non-array redemptions', COUNT(*)
 FROM skypoints.landing.raw_redemption
-WHERE NULLIF(TRIM(scalar_text(payload:member_id)), '') IS NULL
+WHERE NOT (IS_VARCHAR(payload:member_id) OR IS_INTEGER(payload:member_id))
+   OR NULLIF(TRIM(scalar_text(payload:member_id)), '') IS NULL
    OR (payload:redemptions IS NOT NULL AND NOT IS_ARRAY(payload:redemptions))
 
 UNION ALL

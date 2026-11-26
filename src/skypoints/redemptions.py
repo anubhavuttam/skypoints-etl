@@ -179,8 +179,8 @@ def _member_id(value: object) -> str | None:
 
 
 def _text(value: object) -> str | None:
-    if value is None or isinstance(value, dict | list):
-        return None  # an object/array is not a usable txn_id, status, partner, ...
+    if value is None or isinstance(value, bool | dict | list):
+        return None  # not a usable txn_id, status, partner, ... (as scalar_text in SQL)
     if isinstance(value, datetime):
         return value.isoformat()
     text = str(value).strip()
