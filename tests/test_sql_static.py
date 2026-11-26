@@ -273,6 +273,14 @@ def test_insert_all_has_an_else_branch_so_no_member_disappears():
     assert "member_unroutable" in TEXTS["06_validations.sql"]
 
 
+def test_regex_dots_are_escaped_for_snowflake_string_literals():
+    # In a Snowflake string literal '\.' collapses to '.', which a regex reads as
+    # "any character"; a literal dot needs '\\.' in the SQL text.
+    for name, text in TEXTS.items():
+        code = re.sub(r"--[^\n]*", "", text)
+        assert re.findall(r"(?<!\\)\\\.", code) == [], name
+
+
 def test_files_off_the_naming_spec_are_reported():
     assert "DIRECTORY = (ENABLE = TRUE" in TEXTS["01_landing.sql"]
     assert "v_unexpected_files" in TEXTS["01_landing.sql"]

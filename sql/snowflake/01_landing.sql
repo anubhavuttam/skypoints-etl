@@ -124,8 +124,8 @@ ON_ERROR = CONTINUE;
 CREATE OR REPLACE VIEW v_unexpected_files AS
 SELECT relative_path, size, last_modified
 FROM DIRECTORY(@stg_source_feeds)
-WHERE NOT (relative_path RLIKE 'members/(.*/)?members_[0-9]{8}(_[0-9]{6}([0-9]{2})?)?\.txt'
-        OR relative_path RLIKE 'redemptions/(.*/)?redemptions_[0-9]{8}(_[0-9]{6}([0-9]{2})?)?\.json');
+WHERE NOT (relative_path RLIKE 'members/(.*/)?members_[0-9]{8}(_[0-9]{6}([0-9]{2})?)?\\.txt'
+        OR relative_path RLIKE 'redemptions/(.*/)?redemptions_[0-9]{8}(_[0-9]{6}([0-9]{2})?)?\\.json');
 
 -- Lines that failed to parse during COPY (ON_ERROR = CONTINUE skips them) are
 -- listed here for triage, for both feeds; 06_validations reports the count.
