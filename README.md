@@ -11,7 +11,7 @@ The deliverables exist in two forms that implement the same rules:
 | | What it is | Status |
 |---|---|---|
 | [`sql/snowflake/`](sql/snowflake) | The production design: DDL, loads, routing and checks for Snowflake | Written for Snowflake; **not executed against a Snowflake account** |
-| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 160 tests, 97% coverage, runs on a laptop |
+| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 176 tests, 97% coverage, runs on a laptop |
 
 The DuckDB version exists so the logic can be demonstrated and tested end to end
 without a cloud account; the Snowflake files are what would be deployed.
@@ -26,7 +26,7 @@ python -m venv .venv
 .venv/Scripts/activate            # Windows; use .venv/bin/activate elsewhere
 pip install -e ".[dev]"
 
-pytest                            # 160 tests
+pytest                            # 176 tests
 skypoints run data/sample --db out/skypoints.duckdb
 ```
 
@@ -42,10 +42,14 @@ reconciliation (raw vs staging): OK, no values lost or changed
 routing:
     table_australia 3, table_canada 1, table_india 4, table_philippines 1, table_usa 4
 redemptions: 2 valid, 0 rejected
+invariants: OK (one table per member, registry in sync, one version per txn)
 ```
 
-Inspect the result with any DuckDB client, e.g.
-`duckdb out/skypoints.duckdb "select * from v_member_redemption"`.
+Inspect the result without installing anything else:
+
+```bash
+skypoints query "select * from v_member_redemption" --db out/skypoints.duckdb
+```
 
 ### Demo: a member moves country
 
@@ -56,8 +60,8 @@ Elena has been upgraded to PLT.
 ```bash
 skypoints run data/sample --db out/demo.duckdb    # day 1
 skypoints run data/demo   --db out/demo.duckdb    # day 2 -> "moved 1"
-duckdb out/demo.duckdb "select member_id, member_name, country, tier_code from v_member_current where member_id in ('223457','223458')"
-duckdb out/demo.duckdb "select count(*) from table_india where member_id = '223458'"   # 0
+skypoints query "select member_id, member_name, country, tier_code from v_member_current where member_id in ('223457','223458')" --db out/demo.duckdb
+skypoints query "select count(*) from table_india where member_id = '223458'" --db out/demo.duckdb   # 0
 ```
 
 Re-running either command changes nothing (idempotent). Running day 1 again
@@ -108,9 +112,10 @@ order is time order. `Last_Flight_Date` is deliberately not part of the ordering
 it is a business attribute, and a correction with an older flight date must
 still win. Against data already loaded, the incoming row wins only if its
 `(feed_date, file)` is the same or newer. That way, an older file arriving late,
-including an earlier drop from the same day, cannot overwrite newer data. Winners are deleted from *every* country table and
-inserted into the current one inside one transaction, so a member who moved from
-India to the USA is only ever in `table_usa`. Tests cover moves, ties,
+including an earlier drop from the same day, cannot overwrite newer data.
+Winners are deleted from *every* country table and inserted into the current one
+inside one transaction, so a member who moved from India to the USA is only ever
+in `table_usa`. Tests cover moves, ties,
 same-day drops, late-arriving files and reruns.
 
 **A registry table instead of scanning all countries.** Working out which table
@@ -175,9 +180,11 @@ formats and constants. Country aliases live in a reference table
   can land before its member profile. `v_member_redemption` keeps it and sets
   `orphan_redemption = TRUE` instead of dropping it. The orphan count is a DQ
   report.
-- **Only valid transactions.** Rows with `dq_errors` (missing `txn_id`, negative
-  miles, unknown status, `txn_date` after the feed date) stay in `redemption` but
-  are excluded from the view.
+- **Only valid transactions.** Rows with `dq_errors` (negative miles, unknown
+  status, `txn_date` after the feed date, a `txn_id` repeated in one file) stay in
+  `redemption`, but the view excludes them. A transaction with no `txn_id` can't be
+  keyed. DuckDB keeps it as an invalid row; Snowflake leaves it in
+  `raw_redemption` and counts it in `06_validations`.
 - **Status changes.** A later feed can move RX10092 from `PENDING` to `COMPLETED`.
   It counts once. The current state of a transaction is its latest *valid*
   version by `(feed_date, file)`. An older feed arriving late cannot revert
@@ -198,8 +205,8 @@ member in the USA.
 |---|---|---|
 | Invalid date `2021-13-13` | AUS, Jonnathan's enrollment date | **Rejected** (mandatory field, unparseable) |
 | Literal `NULL` text | AUS, Mike's date of birth | Treated as missing; DOB is optional, so the row loads with `age` NULL |
-| Four date formats | `20101012`, `03051985`, `6152022`, `3/5/2022`, `2022-05-11` | Formats declared per source and column; nothing is guessed |
-| Leading zero lost (`3051985`) | Staging table in the brief; USA dates | Compact dates are left-padded to 8 digits before parsing |
+| Four date formats | `YYYYMMDD` (20101012), `MMDDYYYY` (03051985), `M/D/YYYY` (3/5/2022), `YYYY-MM-DD` (2022-05-11) | Formats declared per source and column; nothing is guessed |
+| Leading zero lost (`3051985`, `6152022`) | Staging table in the brief; USA dates | A 7-digit value in a month- or day-first format gets its zero back. Year-first values are never padded: `2010101` is truncated, not the year 201 |
 | Non-standard country codes | `AU` vs `AUS`, `PHIL` | Normalized to ISO alpha-3; warning recorded |
 | Short member IDs | `22345`, `2256` (others have 6 digits) | Loaded with a "possibly truncated" warning |
 | `Agent_Name` lost in staging | Brief's staging table: blank for Ravi, Mateo, Nora and Jacob although the file says "Sam" | Landing-vs-staging reconciliation flags values lost or changed (a test reproduces this exact case) |
@@ -222,11 +229,11 @@ Every rule below is backed by tests.
 | Record | Field lengths from the layout (e.g. `member_id` ≤ 18), plus `member_type` ≤ 1. Every length the targets enforce is checked in staging, so one bad value can't fail a whole insert | Error |
 | Record | Dates parse (compact dates exactly 8 digits); none before 1900 or after the feed date; last flight not before enrollment | Error |
 | Record | Country present and known (needed for routing); post code numeric | Error |
-| Record | Unknown tier, `is_active` not A/I, age > 120, short member ID, country alias | Warning |
+| Record | Unknown tier, `is_active` not A/I, `member_type` not I/C, age > 120, short member ID, country alias | Warning |
 | Set | Key column (Member Name, per the layout) unique across members | Warning |
 | Set | `member_id` unique within a file | Warning (later line wins) |
 | Set | Landing vs staging: no row missing, no value lost without a DQ error, no value changed beyond trim/case | Reported every run; blocking in Snowflake |
-| Set | Member in exactly one country table; registry agrees with tables; no duplicate `txn_id` | Blocking check |
+| Set | Member in exactly one country table, and the right one; registry agrees with tables; one current version per `txn_id` | Checked after every run (`check_invariants`, shown in the report); blocking in Snowflake |
 | Redemption | `txn_id` present and unique; valid `txn_date`; non-negative integer miles; known status | Error |
 
 ## Assumptions
@@ -242,9 +249,14 @@ Each of these is a single change in one place if it turns out to be wrong.
   2134), the same defect the staging table shows for DOB. Digits-only is still
   enforced. Every other column follows the layout's type and length.
 - **Unknown countries are quarantined, not auto-created.** "And so on for each
-  country": adding a country is one row in `ref_country` plus one
-  `CREATE TABLE ... LIKE`. Until then, its members are rejected with a clear
-  reason, rather than a typo creating a new table.
+  country": until a country is configured, its members are rejected with a clear
+  reason, so a typo can't create a new table.
+  - In Python, adding a country is one entry in `COUNTRIES`. Tables, views,
+    routing and checks are generated from it.
+  - In Snowflake today, it means a `ref_country` row, a `CREATE TABLE ... LIKE`,
+    and one line each in `04` (DELETE and INSERT ALL), the `v_member_current`
+    union in `03`, and the wrong-table check in `06`. The next step would be a
+    stored procedure that generates those from `ref_country`.
 - **`Stale_Member` counts days since `Last_Flight_Date` up to the feed date.**
   Use `--as-of` to measure against another date, such as the load date.
 - **The flat-file date of birth is `MMDDYYYY`.** `03051985` is ambiguous. US-style
@@ -297,9 +309,9 @@ src/skypoints/
   redemptions.py  JSON / NDJSON redemption feed flattening
   warehouse.py    DuckDB schema, loads, latest-wins routing, raw-vs-staging reconciliation
   pipeline.py     orchestration and run report
-  cli.py          `skypoints run`
+  cli.py          `skypoints run`, `skypoints query`
 sql/snowflake/    production DDL and SQL, 01–06
-tests/            one test module per source module + end-to-end
+tests/            unit tests per module, warehouse SQL tests, end-to-end + CLI
 ```
 
 ## How AI was used
@@ -356,6 +368,15 @@ test-first in small commits. You can follow the history with `git log`.
   - A huge `miles_redeemed` crashed the load.
   - Snowflake staging's `NUMBER(3)` age column would overflow on a
     year-0001 date of birth, failing the load.
+- **What a sixth pass, checking every README claim against the code, caught:**
+  - "Every rule is backed by tests" was not true for the routing invariants,
+    which existed only as Snowflake SQL. They now run after every pipeline run.
+  - The demo commands needed the DuckDB command-line tool, which `pip` doesn't
+    install. `skypoints query` replaces it.
+  - "Adding a country is one row" overstated the Snowflake side.
+  - The padding note was stale.
+  - Several tests asserted too loosely; for example, a year check that would
+    pass on a wrong month.
 - **What I didn't take on trust:** every claim about the data comes from running
   the pipeline on the real sample files. The Snowflake SQL has not been run
   against an account, which is stated at the top of this file.
