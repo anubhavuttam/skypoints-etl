@@ -106,14 +106,25 @@ def create_schema(conn: duckdb.DuckDBPyConnection) -> None:
         f"SELECT {_TARGET_SELECT} FROM {target_table_for(c)}" for c in COUNTRIES
     )
     conn.execute(f"CREATE OR REPLACE VIEW v_member_current AS {union}")
+    # `redemption` keeps every version received (one row per file). The current
+    # state of a transaction is its latest VALID version: a later feed moves
+    # PENDING -> COMPLETED without double counting, an older feed arriving late
+    # cannot revert it, and a broken update cannot erase a good record. This is
+    # what the guarded MERGE in sql/snowflake/05_redemptions.sql produces.
+    conn.execute("""
+        CREATE OR REPLACE VIEW v_redemption_current AS
+        SELECT * FROM redemption
+        WHERE is_valid
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY txn_id ORDER BY feed_date DESC, source_file DESC, record_no DESC
+        ) = 1""")
     conn.execute("""
         CREATE OR REPLACE VIEW v_member_redemption AS
         SELECT r.txn_id, r.txn_date, r.partner, r.miles_redeemed, r.status,
                r.member_id, m.member_name, m.country, m.tier_code, m.stale_member,
                (m.member_id IS NULL) AS orphan_redemption
-        FROM redemption r
-        LEFT JOIN v_member_current m USING (member_id)
-        WHERE r.is_valid""")
+        FROM v_redemption_current r
+        LEFT JOIN v_member_current m USING (member_id)""")
 
 
 def load_members(

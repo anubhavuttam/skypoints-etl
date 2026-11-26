@@ -7,7 +7,14 @@
 -- LATERAL FLATTEN explodes the redemptions array; OUTER => FALSE drops members
 -- with no redemptions that day (there is nothing to record).
 -- MERGE on txn_id makes reloading a file idempotent, and lets a later feed move
--- a transaction from PENDING to COMPLETED.
+-- a transaction from PENDING to COMPLETED without counting it twice. The MERGE
+-- is guarded: only a VALID version from the same or a NEWER (feed_date, file)
+-- overwrites, so an older feed arriving late cannot revert COMPLETED to
+-- PENDING and a broken update cannot erase a good record. (Same result as
+-- v_redemption_current in src/skypoints/warehouse.py, which the tests execute.)
+-- A txn_id repeated inside one file is ambiguous: it is flagged invalid.
+-- Documents whose "redemptions" is not an array are skipped here and counted
+-- in 06_validations.
 -- =============================================================================
 
 USE SCHEMA skypoints.core;
@@ -31,8 +38,9 @@ CLUSTER BY (txn_date);
 
 MERGE INTO redemption t
 USING (
-    SELECT * FROM (
+    WITH flat AS (
         SELECT
+            f.value                                                   AS txn,
             f.value:txn_id::VARCHAR                                   AS txn_id,
             r.payload:member_id::VARCHAR                              AS member_id,
             TRY_TO_DATE(f.value:txn_date::VARCHAR, 'YYYYMMDD')        AS txn_date,
@@ -42,31 +50,36 @@ USING (
             TRY_TO_DATE(r.payload:feed_date::VARCHAR, 'YYYYMMDD')     AS feed_date,
             r.source_file,
             r.record_no,
-            ARRAY_CONSTRUCT_COMPACT(
-                -- Cast first: a JSON null is a VARIANT null, not SQL NULL.
-                IFF(f.value:txn_id::VARCHAR IS NULL, 'txn_id is mandatory', NULL),
-                IFF(r.payload:member_id::VARCHAR IS NULL, 'member_id is mandatory', NULL),
-                IFF(TRY_TO_DATE(f.value:txn_date::VARCHAR, 'YYYYMMDD') IS NULL,
-                    'txn_date: invalid date', NULL),
-                IFF(TRY_TO_DATE(f.value:txn_date::VARCHAR, 'YYYYMMDD')
-                      > TRY_TO_DATE(r.payload:feed_date::VARCHAR, 'YYYYMMDD'),
-                    'txn_date is after the feed date', NULL),
-                IFF(TYPEOF(f.value:miles_redeemed) <> 'INTEGER'
-                      OR f.value:miles_redeemed::NUMBER < 0,
-                    'miles_redeemed must be a non-negative integer', NULL),
-                IFF(UPPER(f.value:status::VARCHAR)
-                      NOT IN ('COMPLETED', 'PENDING', 'CANCELLED', 'REVERSED'),
-                    'status is not a known status', NULL)
-            ) AS dq_errors
+            COUNT(*) OVER (PARTITION BY f.value:txn_id::VARCHAR)      AS copies_in_file
         FROM skypoints.landing.raw_redemption r,
              LATERAL FLATTEN(input => r.payload:redemptions) f
         WHERE r.source_file = $source_file
+          AND IS_ARRAY(r.payload:redemptions)       -- other shapes: see 06_validations
+          AND IS_OBJECT(f.value)
     )
-    WHERE txn_id IS NOT NULL                        -- cannot MERGE without a key
+    SELECT flat.* EXCLUDE (txn, copies_in_file),
+        ARRAY_CONSTRUCT_COMPACT(
+            -- Cast first: a JSON null is a VARIANT null, not SQL NULL.
+            IFF(member_id IS NULL, 'member_id is mandatory', NULL),
+            IFF(txn_date IS NULL, 'txn_date: invalid date', NULL),
+            IFF(txn_date > feed_date, 'txn_date is after the feed date', NULL),
+            IFF(TYPEOF(txn:miles_redeemed) <> 'INTEGER' OR txn:miles_redeemed::NUMBER < 0,
+                'miles_redeemed must be a non-negative integer', NULL),
+            IFF(status IS NULL OR status NOT IN ('COMPLETED', 'PENDING', 'CANCELLED', 'REVERSED'),
+                'status is not a known status', NULL),
+            IFF(copies_in_file > 1, 'duplicate txn_id in feed', NULL)
+        ) AS dq_errors
+    FROM flat
+    WHERE txn_id IS NOT NULL      -- cannot MERGE without a key; counted in 06_validations
     QUALIFY ROW_NUMBER() OVER (PARTITION BY txn_id ORDER BY record_no DESC) = 1
 ) s
 ON t.txn_id = s.txn_id
-WHEN MATCHED THEN UPDATE SET
+WHEN MATCHED
+     AND ARRAY_SIZE(s.dq_errors) = 0
+     AND (s.feed_date > t.feed_date
+          OR (s.feed_date = t.feed_date AND s.source_file >= t.source_file)
+          OR NOT t.is_valid)
+THEN UPDATE SET
     member_id = s.member_id, txn_date = s.txn_date, partner = s.partner,
     miles_redeemed = s.miles_redeemed, status = s.status, feed_date = s.feed_date,
     source_file = s.source_file, record_no = s.record_no,

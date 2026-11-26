@@ -251,3 +251,66 @@ class TestSameDayDrops:
         run(conn, "r1", raw("1", "USA", feed=date(2024, 1, 16), file=self.EVENING, tier_code="GLD"))
         run(conn, "r2", raw("1", "USA", feed=date(2024, 1, 16), file=self.EVENING, tier_code="PLT"))
         assert conn.execute("SELECT tier_code FROM table_usa").fetchall() == [("PLT",)]
+
+
+class TestRedemptionVersions:
+    """txn_id is the key: a later feed updates a transaction, it does not add one."""
+
+    def red(self, file, feed, status, miles=5000, errors=None):
+        return Redemption(
+            file,
+            1,
+            "223457",
+            feed,
+            "RX10092",
+            date(2024, 1, 13),
+            "SkyPoints",
+            miles,
+            status,
+            errors=errors or [],
+        )
+
+    def current(self, conn):
+        return conn.execute(
+            "SELECT txn_id, status, miles_redeemed FROM v_member_redemption"
+        ).fetchall()
+
+    def test_pending_then_completed_counts_once(self, conn):
+        run(conn, "r1", raw("223457", "USA"))
+        load_redemptions(
+            conn, "r1", [self.red("redemptions_20240115.json", date(2024, 1, 15), "PENDING")]
+        )
+        load_redemptions(
+            conn, "r2", [self.red("redemptions_20240116.json", date(2024, 1, 16), "COMPLETED")]
+        )
+        assert self.current(conn) == [("RX10092", "COMPLETED", 5000)]
+
+    def test_older_feed_arriving_late_does_not_revert_status(self, conn):
+        run(conn, "r1", raw("223457", "USA"))
+        load_redemptions(
+            conn, "r1", [self.red("redemptions_20240116.json", date(2024, 1, 16), "COMPLETED")]
+        )
+        load_redemptions(
+            conn, "r2", [self.red("redemptions_20240115.json", date(2024, 1, 15), "PENDING")]
+        )
+        assert self.current(conn) == [("RX10092", "COMPLETED", 5000)]
+
+    def test_invalid_newer_version_does_not_erase_the_valid_one(self, conn):
+        run(conn, "r1", raw("223457", "USA"))
+        load_redemptions(
+            conn, "r1", [self.red("redemptions_20240115.json", date(2024, 1, 15), "PENDING")]
+        )
+        load_redemptions(
+            conn,
+            "r2",
+            [
+                self.red(
+                    "redemptions_20240116.json",
+                    date(2024, 1, 16),
+                    "COMPLETED",
+                    miles=-1,
+                    errors=["miles_redeemed: bad"],
+                )
+            ],
+        )
+        assert self.current(conn) == [("RX10092", "PENDING", 5000)]

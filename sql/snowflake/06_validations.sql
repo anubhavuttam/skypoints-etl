@@ -128,7 +128,21 @@ FROM v_member_redemption WHERE orphan_redemption
 
 UNION ALL
 SELECT 'report', 'invalid redemptions (see dq_errors)', COUNT(*)
-FROM redemption WHERE NOT is_valid;
+FROM redemption WHERE NOT is_valid
+
+-- Redemption documents the MERGE in 05 cannot use (shape errors).
+UNION ALL
+SELECT 'report', 'redemption document without member_id or with non-array redemptions', COUNT(*)
+FROM skypoints.landing.raw_redemption
+WHERE payload:member_id::VARCHAR IS NULL
+   OR (payload:redemptions IS NOT NULL AND NOT IS_ARRAY(payload:redemptions))
+
+UNION ALL
+SELECT 'report', 'redemption entry that is not an object, or has no txn_id', COUNT(*)
+FROM skypoints.landing.raw_redemption r,
+     LATERAL FLATTEN(input => r.payload:redemptions) f
+WHERE IS_ARRAY(r.payload:redemptions)
+  AND (NOT IS_OBJECT(f.value) OR f.value:txn_id::VARCHAR IS NULL);
 
 -- Reconciliation for one run: every landed detail row is accounted for.
 --   landed detail rows = staged rows = valid + rejected

@@ -131,8 +131,9 @@ run. A value may only disappear in staging if a DQ error explains why. This is
 the check that catches the defects in the brief's own staging table (see below).
 
 **Idempotent reruns.** Reloading a file replaces that file's rows (DuckDB), or is
-skipped by COPY load history (Snowflake). Redemptions `MERGE` on `txn_id`, which
-also lets a transaction move from `PENDING` to `COMPLETED` in a later feed.
+skipped by COPY load history (Snowflake). Redemptions are keyed on `txn_id`: a
+later feed updates a transaction instead of adding a second copy (see the
+redemption section).
 
 **New sources are config, not code.** Each feed is a `SourceSpec` in
 [`sources.py`](src/skypoints/sources.py): a column mapping, per-column date
@@ -177,8 +178,16 @@ formats and constants. Country aliases live in a reference table
 - **Only valid transactions.** Rows with `dq_errors` (missing `txn_id`, negative
   miles, unknown status, `txn_date` after the feed date) stay in `redemption` but
   are excluded from the view.
-- **Status changes.** Loads `MERGE` on `txn_id`, so a later feed can move
-  RX10092 from `PENDING` to `COMPLETED` without creating a duplicate.
+- **Status changes.** A later feed can move RX10092 from `PENDING` to `COMPLETED`.
+  It counts once. The current state of a transaction is its latest *valid*
+  version by `(feed_date, file)`. An older feed arriving late cannot revert
+  `COMPLETED` to `PENDING`, and a broken update (say, negative miles) cannot erase
+  a good record. In Snowflake this is a guarded `MERGE` on `txn_id`. In DuckDB it
+  is `v_redemption_current` over the full version history. Tests cover all three
+  cases.
+- **Shape errors.** A document whose `redemptions` isn't an array, or an entry
+  that isn't an object, is quarantined with a reason. Valid sibling entries
+  still load.
 
 On the sample data, both transactions (RX10091 and RX10092) join to Elena, a
 member in the USA.
