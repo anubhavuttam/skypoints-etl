@@ -1,0 +1,59 @@
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from skypoints.extracts import read_extract
+from skypoints.sources import SOURCES
+
+EXTRACTS = Path(__file__).parents[1] / "data" / "sample" / "extracts"
+FEED = date(2024, 1, 15)
+
+
+def by_name(records):
+    return {r.get("member_name"): r for r in records}
+
+
+class TestReadExtract:
+    def test_reads_usa_csv_into_canonical_columns(self):
+        records = by_name(read_extract(EXTRACTS / "USA.csv", SOURCES["usa_extract"], FEED))
+        sam = records["Sam"]
+        assert sam.source == "usa_extract"
+        assert sam.get("tier_code") == "PLT"
+        assert sam.get("enrollment_date") == "6152022"
+        assert sam.get("country") == "USA"  # constant supplied by the source spec
+
+    def test_namespaces_country_local_ids(self):
+        # USA #1 (Sam) and AUS #1 (Mike) are different people.
+        usa = read_extract(EXTRACTS / "USA.csv", SOURCES["usa_extract"], FEED)
+        aus = read_extract(EXTRACTS / "AUS.xlsx", SOURCES["aus_extract"], FEED)
+        assert usa[0].get("member_id") == "USA-1"
+        assert aus[0].get("member_id") == "AUS-1"
+
+    def test_reads_ind_with_member_type(self):
+        records = by_name(read_extract(EXTRACTS / "IND.csv", SOURCES["ind_extract"], FEED))
+        assert records["Rahul"].get("member_type") == "C"
+        assert records["Vikas"].get("dob") == "12/1/1998"
+
+    def test_reads_aus_xlsx_and_renders_native_dates_as_iso_text(self):
+        records = by_name(read_extract(EXTRACTS / "AUS.xlsx", SOURCES["aus_extract"], FEED))
+        assert records["Mike"].get("dob") == "NULL"
+        assert records["Mike"].get("enrollment_date") == "2022-05-11"
+        assert records["Jonnathan"].get("enrollment_date") == "2021-13-13"
+        assert records["Cristina"].get("dob") == "1998-03-12"
+
+    def test_record_no_is_spreadsheet_row(self):
+        records = read_extract(EXTRACTS / "IND.csv", SOURCES["ind_extract"], FEED)
+        assert [r.record_no for r in records] == [2, 3, 4]
+
+    def test_missing_mapped_column_fails_fast(self, tmp_path):
+        path = tmp_path / "USA.csv"
+        path.write_text("ID,Name\n1,Sam\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="TierCode"):
+            read_extract(path, SOURCES["usa_extract"], FEED)
+
+    def test_unsupported_extension(self, tmp_path):
+        path = tmp_path / "USA.parquet"
+        path.write_bytes(b"")
+        with pytest.raises(ValueError, match="unsupported"):
+            read_extract(path, SOURCES["usa_extract"], FEED)

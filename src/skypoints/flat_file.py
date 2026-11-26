@@ -1,0 +1,106 @@
+"""Reader for the pipe-delimited member profile flat file.
+
+Layout (from the design document)::
+
+    |H|Member_Name|Member_Id|...      header record, exactly one, first
+    |D|Elena|223457|...               detail records
+
+File name: ``<name>_<YYYYMMDD>.<ext>``; the date is the feed (business) date.
+
+Malformed lines become ``RawReject`` entries rather than aborting the file: one bad
+row in a billion-row feed should be quarantined, not block the load. A header that
+is missing a mandatory column *does* fail the file, since every row would be unusable.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+
+from skypoints.models import MEMBER_FIELDS, RawMember, RawReject
+from skypoints.sources import FLAT_FILE, SourceSpec
+
+MANDATORY_HEADER_COLUMNS = ("Member_Name", "Member_Id", "Enrollment_Date")
+_FILE_DATE = re.compile(r"_(\d{8})\.[A-Za-z0-9]+$")
+
+
+class FileNameError(ValueError):
+    """The file name does not follow the <name>_<YYYYMMDD>.<ext> specification."""
+
+
+@dataclass
+class FlatFileResult:
+    records: list[RawMember] = field(default_factory=list)
+    rejects: list[RawReject] = field(default_factory=list)
+
+
+def feed_date_from_name(name: str) -> date:
+    match = _FILE_DATE.search(name)
+    if not match:
+        raise FileNameError(f"{name!r} does not match <name>_<YYYYMMDD>.<ext>")
+    try:
+        return datetime.strptime(match.group(1), "%Y%m%d").date()
+    except ValueError as exc:
+        raise FileNameError(f"{name!r} carries an invalid date") from exc
+
+
+def read_flat_file(path: Path, spec: SourceSpec = FLAT_FILE) -> FlatFileResult:
+    path = Path(path)
+    feed_date = feed_date_from_name(path.name)
+    result = FlatFileResult()
+    header: list[str] | None = None
+
+    with path.open(encoding="utf-8") as handle:
+        for line_no, line in enumerate(handle, start=1):
+            line = line.rstrip("\r\n")
+            if not line.strip():
+                continue
+            record_type, fields = _split(line)
+
+            def reject(reason: str, line_no: int = line_no, line: str = line) -> None:
+                result.rejects.append(RawReject(spec.name, path.name, line_no, line, reason))
+
+            if record_type == "H":
+                header = fields
+                _check_header(header)
+            elif record_type == "D":
+                if header is None:
+                    reject("detail record before header")
+                elif len(fields) != len(header):
+                    reject(f"expected {len(header)} fields, got {len(fields)}")
+                else:
+                    result.records.append(
+                        RawMember(
+                            source=spec.name,
+                            source_file=path.name,
+                            record_no=line_no,
+                            feed_date=feed_date,
+                            values=_to_canonical(header, fields, spec),
+                        )
+                    )
+            else:
+                reject(f"unknown record type {record_type!r}")
+    return result
+
+
+def _split(line: str) -> tuple[str, list[str]]:
+    parts = line.lstrip("|").split("|")
+    return parts[0].strip().upper(), parts[1:]
+
+
+def _check_header(header: list[str]) -> None:
+    missing = [c for c in MANDATORY_HEADER_COLUMNS if c not in header]
+    if missing:
+        raise ValueError(f"header is missing mandatory columns: {', '.join(missing)}")
+
+
+def _to_canonical(header: list[str], fields: list[str], spec: SourceSpec) -> dict[str, str | None]:
+    values: dict[str, str | None] = dict.fromkeys(MEMBER_FIELDS)
+    for column, raw in zip(header, fields, strict=True):
+        canonical = spec.column_map.get(column)
+        if canonical:
+            text = raw.strip()
+            values[canonical] = text or None
+    return values
