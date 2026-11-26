@@ -16,19 +16,28 @@
 
 USE SCHEMA skypoints.core;
 
+-- Types and lengths follow the detail record layout (column, length, type):
+--   Member Name 255 VARCHAR | Member ID 18 VARCHAR | Enrollment Date 8 DATE
+--   Last Flight Date 8 DATE | Tier Code 5 CHAR | Agent Name 255 CHAR | State 5 CHAR
+--   Country 5 CHAR | Post Code 5 INT | Date of Birth 8 DATE | Active Member 1 CHAR
+-- One deliberate deviation: Post Code is VARCHAR(5), not INT. Postal codes are
+-- identifiers, not quantities, and an INT drops leading zeros (US 02134 -> 2134),
+-- which is exactly the defect the brief's staging table shows for DOB
+-- (03051985 -> 3051985). Numeric-only content is still enforced in staging.
+-- Snowflake CHAR(n) is stored like VARCHAR(n) (no blank padding).
 CREATE TABLE IF NOT EXISTS member_country_template (
     member_id         VARCHAR(18)  NOT NULL,
     member_name       VARCHAR(255) NOT NULL,
     enrollment_date   DATE         NOT NULL,
     last_flight_date  DATE,
-    tier_code         VARCHAR(5),
-    agent_name        VARCHAR(255),
-    state             VARCHAR(5),
-    country           VARCHAR(5)   NOT NULL,
-    post_code         VARCHAR(5),
+    tier_code         CHAR(5),
+    agent_name        CHAR(255),
+    state             CHAR(5),
+    country           CHAR(5)      NOT NULL,   -- ISO 3166-1 alpha-3 after normalization
+    post_code         VARCHAR(5),              -- see note above
     dob               DATE,
-    is_active         VARCHAR(1),
-    member_type       VARCHAR(1),
+    is_active         CHAR(1),
+    member_type       CHAR(1),                 -- I/C, only some extracts send it
     age               NUMBER(3),
     stale_member      BOOLEAN,
     source            VARCHAR      NOT NULL,

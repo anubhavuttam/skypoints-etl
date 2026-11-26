@@ -78,9 +78,49 @@ SELECT 'report', 'member_id looks truncated (22345, 2256)', COUNT(*)
 FROM skypoints.staging.stg_member
 WHERE ARRAY_CONTAINS('member_id shorter than 6 digits, possibly truncated'::VARIANT, dq_warnings)
 
+-- Key-column uniqueness. The layout's key column is Member Name; member_id is
+-- the routing key (names repeat: "Mike" in AUS and USA). Both are checked.
 UNION ALL
-SELECT 'report', 'same member_name under different member_ids', COUNT(*)
-FROM (SELECT member_name FROM v_member_current GROUP BY 1 HAVING COUNT(DISTINCT member_id) > 1)
+SELECT 'report', 'key column member_name not unique', COUNT(*)
+FROM (SELECT UPPER(TRIM(member_name)) FROM v_member_current
+      GROUP BY 1 HAVING COUNT(DISTINCT member_id) > 1)
+
+UNION ALL
+SELECT 'report', 'duplicate member_id within a file', COUNT(*)
+FROM (SELECT source_file, member_id FROM skypoints.staging.stg_member
+      WHERE member_id IS NOT NULL GROUP BY 1, 2 HAVING COUNT(*) > 1)
+
+-- Landing vs staging reconciliation: catches the defects in the brief's own
+-- staging table (Agent_Name blanked on 4 of 5 rows; DOB losing its leading
+-- zero). A value may only disappear in staging when a DQ error explains it.
+UNION ALL
+SELECT 'blocking', 'agent_name lost between landing and staging', COUNT(*)
+FROM skypoints.landing.raw_member r
+JOIN skypoints.staging.stg_member s
+  ON s.source_file = r.source_file AND s.record_no = r.record_no
+WHERE r.record_type = 'D' AND NULLIF(TRIM(r.agent_name), '') IS NOT NULL AND s.agent_name IS NULL
+
+UNION ALL
+SELECT 'blocking', 'member_name changed between landing and staging', COUNT(*)
+FROM skypoints.landing.raw_member r
+JOIN skypoints.staging.stg_member s
+  ON s.source_file = r.source_file AND s.record_no = r.record_no
+WHERE r.record_type = 'D' AND TRIM(r.member_name) <> s.member_name
+
+UNION ALL
+SELECT 'blocking', 'dob lost between landing and staging (not explained by a DQ error)', COUNT(*)
+FROM skypoints.landing.raw_member r
+JOIN skypoints.staging.stg_member s
+  ON s.source_file = r.source_file AND s.record_no = r.record_no
+WHERE r.record_type = 'D' AND r.dob IS NOT NULL AND s.dob IS NULL
+  AND NOT ARRAY_CONTAINS('dob: invalid date'::VARIANT, s.dq_errors)
+
+UNION ALL
+SELECT 'blocking', 'detail row landed but missing from staging', COUNT(*)
+FROM skypoints.landing.raw_member r
+LEFT JOIN skypoints.staging.stg_member s
+  ON s.source_file = r.source_file AND s.record_no = r.record_no
+WHERE r.record_type = 'D' AND s.record_no IS NULL
 
 UNION ALL
 SELECT 'report', 'orphan redemptions (no member profile)', COUNT(*)

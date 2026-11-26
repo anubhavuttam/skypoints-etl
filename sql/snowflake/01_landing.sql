@@ -73,8 +73,12 @@ CREATE TRANSIENT TABLE IF NOT EXISTS raw_redemption (
 );
 
 -- Ingestion -------------------------------------------------------------------
--- Column positions follow the sample header. A feed whose header differs gets
--- its own pipe; the header row itself is landed and checked in 06_validations.
+-- Column positions follow the SAMPLE header (10 fields, no Post_Code). The
+-- detail layout table lists Post Code at file position 9 (11 fields, between
+-- Country and DOB). The two disagree, so a feed in the layout's shape needs its
+-- own pipe mapping $11 -> post_code and $12/$13 -> dob/is_active. The header row
+-- itself is landed, so 06_validations can assert which shape each file has.
+-- (The Python reader maps by header name and handles both shapes.)
 CREATE PIPE IF NOT EXISTS pipe_member_flat_file AUTO_INGEST = TRUE AS
 COPY INTO raw_member (
     record_type, member_name, member_id, enrollment_date, last_flight_date, tier_code,
