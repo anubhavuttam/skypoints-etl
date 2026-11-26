@@ -11,7 +11,7 @@ The deliverables exist in two forms that implement the same rules:
 | | What it is | Status |
 |---|---|---|
 | [`sql/snowflake/`](sql/snowflake) | The production design: DDL, loads, routing and checks for Snowflake | Written for Snowflake; **not executed against a Snowflake account** |
-| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 120 tests, 98% coverage, runs on a laptop |
+| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 136 tests, 97% coverage, runs on a laptop |
 
 The DuckDB version exists so the logic can be demonstrated and tested end to end
 without a cloud account; the Snowflake files are what would be deployed.
@@ -23,7 +23,7 @@ python -m venv .venv
 .venv/Scripts/activate            # Windows; use .venv/bin/activate elsewhere
 pip install -e ".[dev]"
 
-pytest                            # 120 tests
+pytest                            # 136 tests
 skypoints run data/sample --db out/skypoints.duckdb
 ```
 
@@ -34,6 +34,8 @@ members:     14 staged, 13 valid, 1 rejected
     error   x1  enrollment_date                      <- Jonnathan, 2021-13-13
     warning x2  country code normalized              <- AU -> AUS, PHIL -> PHL
     warning x2  member_id shorter than 6 digits      <- 22345, 2256
+    warning x2  key column member_name not unique    <- Mike (AUS-1) and Mike (USA-3)
+reconciliation (raw vs staging): OK, no values lost or changed
 routing:
     table_australia 3, table_canada 1, table_india 4, table_philippines 1, table_usa 4
 redemptions: 2 valid, 0 rejected
@@ -41,6 +43,22 @@ redemptions: 2 valid, 0 rejected
 
 Inspect the result with any DuckDB client, e.g.
 `duckdb out/skypoints.duckdb "select * from v_member_redemption"`.
+
+### Demo: a member moves country
+
+[`data/demo/members_20240116_093000.txt`](data/demo/members_20240116_093000.txt)
+is the next day's feed. In it, Ravi (223458) has moved from India to the USA, and
+Elena has been upgraded to PLT.
+
+```bash
+skypoints run data/sample --db out/demo.duckdb    # day 1
+skypoints run data/demo   --db out/demo.duckdb    # day 2 -> "moved 1"
+duckdb out/demo.duckdb "select member_id, member_name, country, tier_code from v_member_current where member_id in ('223457','223458')"
+duckdb out/demo.duckdb "select count(*) from table_india where member_id = '223458'"   # 0
+```
+
+Re-running either command changes nothing (idempotent). Running day 1 again
+after day 2 leaves Ravi in the USA: the older feed is skipped as out-of-order.
 
 ## Architecture
 
@@ -100,8 +118,10 @@ same answer it gave last month.
 
 **Nothing is dropped silently.** Landing keeps everything. Staging keeps invalid
 rows with their reasons. Lines that can't even be split go to `raw_reject`.
-Orphan redemptions (no member profile yet) are flagged, not lost. Reconciliation
-views check that landed rows equal valid rows plus rejected rows.
+Orphan redemptions (no member profile yet) are flagged, not lost. A
+reconciliation check compares landing with staging column by column on every
+run. A value may only disappear in staging if a DQ error explains why. This is
+the check that catches the defects in the brief's own staging table (see below).
 
 **Idempotent reruns.** Reloading a file replaces that file's rows (DuckDB), or is
 skipped by COPY load history (Snowflake). Redemptions `MERGE` on `txn_id`, which
@@ -131,6 +151,31 @@ formats and constants. Country aliases live in a reference table
 - **Feed format:** NDJSON is assumed for the redemption feed at volume, so files
   can be split. The reader also accepts a single document or an array.
 
+## Joining redemptions back to member profiles (deliverable 4)
+
+- **Grain.** The JSON is one document per member, holding a `redemptions` array.
+  `LATERAL FLATTEN` turns it into a `redemption` table with one row per
+  transaction, keyed by `txn_id`. The document-level `member_id` and `feed_date`
+  are repeated on each row. Members with an empty array produce no rows.
+- **Join key.** `redemption.member_id` = the member's `member_id`. That is why
+  `member_id`, not Member Name, is the business key (see Assumptions).
+- **Path.** Join through `member_registry` (one row per member, clustered on
+  `member_id`) to find the member's current country. Then join to that country's
+  table, or to `v_member_current`, the union of all country tables. A query never
+  has to scan every country table to find one member.
+- **Left join, flag orphans.** The two feeds arrive independently, so a redemption
+  can land before its member profile. `v_member_redemption` keeps it and sets
+  `orphan_redemption = TRUE` instead of dropping it. The orphan count is a DQ
+  report.
+- **Only valid transactions.** Rows with `dq_errors` (missing `txn_id`, negative
+  miles, unknown status, `txn_date` after the feed date) stay in `redemption` but
+  are excluded from the view.
+- **Status changes.** Loads `MERGE` on `txn_id`, so a later feed can move
+  RX10092 from `PENDING` to `COMPLETED` without creating a duplicate.
+
+On the sample data, both transactions (RX10091 and RX10092) join to Elena, a
+member in the USA.
+
 ## Data issues found in the sample data
 
 | Issue | Where | Handling |
@@ -141,10 +186,12 @@ formats and constants. Country aliases live in a reference table
 | Leading zero lost (`3051985`) | Staging table in the brief; USA dates | Compact dates are left-padded to 8 digits before parsing |
 | Non-standard country codes | `AU` vs `AUS`, `PHIL` | Normalized to ISO alpha-3; warning recorded |
 | Short member IDs | `22345`, `2256` (others have 6 digits) | Loaded with a "possibly truncated" warning |
-| Header has no `Post_Code` | Flat-file header vs layout | Columns are mapped by header name; missing columns are NULL |
+| `Agent_Name` lost in staging | Brief's staging table: blank for Ravi, Mateo, Nora and Jacob although the file says "Sam" | Landing-vs-staging reconciliation flags values lost or changed (a test reproduces this exact case) |
+| Column misspelled in staging | Brief's staging table has `County` for Country | Staging DDL uses the layout's names; the check compares by column, so a mismatched mapping shows up as lost values |
+| Post Code position | The layout puts Post Code at file position 9 (11 fields); the sample header has no Post_Code (10 fields) | Python maps by header name, so both shapes work. The Snowflake COPY follows the sample, and the layout shape needs its own mapping (see `01_landing.sql`) |
 | Column names differ per country | `Unique ID` / `ID`, `Tier Type` / `TierCode` | Mapped to one canonical schema per source |
 | Country-local IDs collide | AUS #1, USA #1 and IND #1 are three different people | Extract IDs are namespaced (`AUS-1`) |
-| Names are not unique | "Mike" exists in AUS and USA | `member_id` is the key, not Member Name (see Assumptions) |
+| Layout key column is not unique | "Mike" exists in AUS and USA under different IDs | Key-column uniqueness check reports it; routing uses `member_id` (see Assumptions) |
 | Extra column | IND `Individual or Corporate` | Kept as `member_type` instead of being dropped |
 
 ## Validations
@@ -153,14 +200,16 @@ Every rule below is backed by tests.
 
 | Level | Rule | Severity |
 |---|---|---|
-| File | Name matches `<name>_<YYYYMMDD>.<ext>`; header present and has the mandatory columns; exactly one header | File fails |
-| Line | Correct field count; known record type; detail after header | Line → `raw_reject` |
+| File | Name matches `<name>_<YYYYMMDD>[_<HHMMSS[TT]>].<ext>`; header present with the mandatory columns | File fails |
+| Line | Correct field count; known record type; detail after header; no second header | Line → `raw_reject` |
 | Record | `member_name`, `member_id`, `enrollment_date` present | Error |
 | Record | Field lengths from the layout (e.g. `member_id` ≤ 18) | Error |
 | Record | Dates parse; none after the feed date; last flight not before enrollment | Error |
 | Record | Country present and known (needed for routing); post code numeric | Error |
 | Record | Unknown tier, `is_active` not A/I, age > 120, short member ID, country alias | Warning |
+| Set | Key column (Member Name, per the layout) unique across members | Warning |
 | Set | `member_id` unique within a file | Warning (later line wins) |
+| Set | Landing vs staging: no row missing, no value lost without a DQ error, no value changed beyond trim/case | Reported every run; blocking in Snowflake |
 | Set | Member in exactly one country table; registry agrees with tables; no duplicate `txn_id` | Blocking check |
 | Redemption | `txn_id` present and unique; valid `txn_date`; non-negative integer miles; known status | Error |
 
@@ -168,9 +217,20 @@ Every rule below is backed by tests.
 
 Each of these is a single change in one place if it turns out to be wrong.
 
-- **The key is `member_id`, not Member Name.** The layout marks Member Name as the
-  key column, but names repeat (two "Mike"s) and the redemption feed joins on
-  `member_id`.
+- **Routing uses `member_id`, not Member Name.** The layout marks Member Name as
+  the key column, so its uniqueness is checked and reported. But names repeat
+  (two "Mike"s), and the redemption feed identifies members by `member_id`, so
+  that is the routing key and the targets' primary key.
+- **Post Code is `VARCHAR(5)`, not `INT`.** This deviates from the layout on
+  purpose. Postal codes are identifiers: an INT drops leading zeros (02134 becomes
+  2134), the same defect the staging table shows for DOB. Digits-only is still
+  enforced. Every other column follows the layout's type and length.
+- **Unknown countries are quarantined, not auto-created.** "And so on for each
+  country": adding a country is one row in `ref_country` plus one
+  `CREATE TABLE ... LIKE`. Until then, its members are rejected with a clear
+  reason, rather than a typo creating a new table.
+- **`Stale_Member` counts days since `Last_Flight_Date` up to the feed date.**
+  Use `--as-of` to measure against another date, such as the load date.
 - **The flat-file date of birth is `MMDDYYYY`.** `03051985` is ambiguous. US-style
   matches the USA-heavy sample. This is set in `sources.py`.
 - **A missing country rejects the row.** Country is optional in the layout, but a
@@ -191,9 +251,9 @@ src/skypoints/
   flat_file.py    |H|/|D| pipe file reader, rejects malformed lines
   extracts.py     CSV/XLSX country extract reader
   staging.py      typing, Age, Stale_Member, record-level rules
-  validation.py   set-level rules, run quality report
+  validation.py   set-level rules (key columns, duplicates), run quality report
   redemptions.py  JSON / NDJSON redemption feed flattening
-  warehouse.py    DuckDB schema, loads, latest-wins routing
+  warehouse.py    DuckDB schema, loads, latest-wins routing, raw-vs-staging reconciliation
   pipeline.py     orchestration and run report
   cli.py          `skypoints run`
 sql/snowflake/    production DDL and SQL, 01–06
@@ -220,6 +280,12 @@ test-first in small commits. You can follow the history with `git log`.
   COPY doesn't support, and JSON-null checks that never fire without a cast. A
   test assertion with the wrong expected field count was caught because the test
   failed while the implementation was correct.
+- **What a second, line-by-line pass over the brief caught:** the first version
+  missed several requirements. It had no key-column uniqueness check on the
+  layout's key (Member Name). It had no check for the defects in the brief's own
+  staging table (Agent_Name blanked, a misspelled column). It rejected file names
+  with the HHMMSSTT time part. And it had no written explanation of the
+  redemption join. Each was fixed in its own commit.
 - **What I didn't take on trust:** every claim about the data comes from running
   the pipeline on the real sample files. The Snowflake SQL has not been run
   against an account, which is stated at the top of this file.

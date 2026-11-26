@@ -96,3 +96,15 @@ def test_staging_reconciles_with_landing(loaded):
     _, report = loaded
     assert report.reconciliation == []
     assert "reconciliation (raw vs staging): OK" in format_report(report)
+
+
+def test_next_day_feed_moves_ravi_from_india_to_usa():
+    conn = duckdb.connect(":memory:")
+    run(conn, SAMPLE)
+    report = run(conn, SAMPLE.parent / "demo")
+    assert report.routing.moved == 1
+    assert conn.execute(
+        "SELECT country, tier_code FROM v_member_current WHERE member_id = '223458'"
+    ).fetchall() == [("USA", "GLD")]
+    assert count(conn, "table_india") == 3  # Vikas, Rahul, Sameer remain
+    conn.close()
