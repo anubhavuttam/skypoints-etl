@@ -145,3 +145,10 @@ def test_non_utf8_line_is_rejected_and_the_rest_of_the_file_loads(tmp_path):
     assert [r.get("member_name") for r in result.records] == ["Ok"]
     assert result.rejects[0].record_no == 2
     assert result.rejects[0].reason == "line is not valid UTF-8"
+
+
+def test_undecodable_header_fails_the_file_not_every_row(tmp_path):
+    path = tmp_path / "members_20240115.txt"
+    path.write_bytes(b"|H|Member_Name|Member_Id|Enrollment_Date\xff\n|D|Elena|1|20101012\n")
+    with pytest.raises(ValueError, match="header is not valid UTF-8"):
+        read_flat_file(path)

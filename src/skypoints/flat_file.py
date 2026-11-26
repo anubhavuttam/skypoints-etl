@@ -66,6 +66,11 @@ def read_flat_file(path: Path, spec: SourceSpec = FLAT_FILE) -> FlatFileResult:
             try:
                 line = raw_bytes.decode("utf-8").rstrip("\r\n")
             except UnicodeDecodeError:
+                if header is None:
+                    # Without a readable header no row can be mapped: fail the file
+                    # (the pipeline quarantines it) instead of rejecting every row
+                    # one by one as "detail record before header".
+                    raise ValueError(f"line {line_no}: header is not valid UTF-8") from None
                 printable = raw_bytes.decode("utf-8", errors="replace").rstrip("\r\n")
                 result.rejects.append(
                     RawReject(spec.name, path.name, line_no, printable, "line is not valid UTF-8")
