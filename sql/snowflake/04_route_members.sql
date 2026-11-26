@@ -46,6 +46,7 @@ DELETE FROM table_india       USING incoming i WHERE table_india.member_id      
 DELETE FROM table_australia   USING incoming i WHERE table_australia.member_id   = i.member_id;
 DELETE FROM table_canada      USING incoming i WHERE table_canada.member_id      = i.member_id;
 DELETE FROM table_philippines USING incoming i WHERE table_philippines.member_id = i.member_id;
+DELETE FROM member_unroutable USING incoming i WHERE member_unroutable.member_id = i.member_id;
 
 -- 4b. One pass over the batch writes every country table (multi-table insert).
 INSERT ALL
@@ -54,6 +55,7 @@ INSERT ALL
     WHEN country = 'AUS' THEN INTO table_australia
     WHEN country = 'CAN' THEN INTO table_canada
     WHEN country = 'PHL' THEN INTO table_philippines
+    ELSE INTO member_unroutable        -- never drop a member; blocking in 06
 SELECT member_id, member_name, enrollment_date, last_flight_date, tier_code, agent_name,
        state, country, post_code, dob, is_active, member_type, age, stale_member,
        source, source_file, record_no, feed_date, run_id, CURRENT_TIMESTAMP()

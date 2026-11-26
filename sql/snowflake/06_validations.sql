@@ -39,6 +39,10 @@ UNION ALL SELECT country FROM table_philippines WHERE country <> 'PHL'
 )
 
 UNION ALL
+SELECT 'blocking', 'member routed to no country table (see member_unroutable)', COUNT(*)
+FROM member_unroutable
+
+UNION ALL
 SELECT 'blocking', 'mandatory field null in target', COUNT(*)
 FROM v_member_current
 WHERE member_id IS NULL OR member_name IS NULL OR enrollment_date IS NULL
@@ -62,6 +66,11 @@ UNION ALL
 SELECT 'blocking', 'file name without a valid feed date', COUNT(DISTINCT source_file)
 FROM skypoints.staging.stg_member
 WHERE feed_date IS NULL
+
+-- Files in the stage that match no pipe's naming pattern are never loaded.
+UNION ALL
+SELECT 'report', 'stage files off the naming spec (see landing.v_unexpected_files)', COUNT(*)
+FROM skypoints.landing.v_unexpected_files
 
 -- Lines COPY skipped (malformed CSV or JSON), both feeds, last 7 days.
 UNION ALL

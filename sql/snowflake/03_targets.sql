@@ -55,6 +55,11 @@ CREATE TABLE IF NOT EXISTS table_australia   LIKE member_country_template;
 CREATE TABLE IF NOT EXISTS table_canada      LIKE member_country_template;
 CREATE TABLE IF NOT EXISTS table_philippines LIKE member_country_template;
 
+-- Safety net for routing: a member whose country has no table (e.g. a new
+-- ref_country row deployed before its table and INSERT ALL branch) lands here
+-- instead of disappearing. 06_validations treats any row here as blocking.
+CREATE TABLE IF NOT EXISTS member_unroutable LIKE member_country_template;
+
 -- Large countries benefit from clustering on the routing/join key.
 ALTER TABLE table_usa   CLUSTER BY (member_id);
 ALTER TABLE table_india CLUSTER BY (member_id);

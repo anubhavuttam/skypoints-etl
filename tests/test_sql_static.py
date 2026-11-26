@@ -29,6 +29,7 @@ TEXTS = {p.name: p.read_text(encoding="utf-8") for p in sorted(SQL_DIR.glob("*.s
 # sqlglot cannot know these; both are verified against Snowflake documentation.
 KNOWN_UNRESOLVABLE = {
     "v_copy_errors": "COPY_HISTORY table function columns",
+    "v_unexpected_files": "DIRECTORY() table function columns",
     "ref_country": "VALUES columns are named COLUMN1..n in Snowflake",
 }
 
@@ -74,6 +75,10 @@ def build_schema():
             "last_load_time",
         ],
         "VARCHAR",
+    )
+    # v_unexpected_files reads the DIRECTORY() table function of the stage.
+    schema["skypoints"]["landing"]["v_unexpected_files"] = dict.fromkeys(
+        ["relative_path", "size", "last_modified"], "VARCHAR"
     )
     stream = dict(schema["skypoints"]["landing"]["raw_member"])
     stream.update(
@@ -259,3 +264,16 @@ def test_copy_errors_cover_both_landing_tables():
 def test_member_id_filter_matches_python_types():
     merge = TEXTS["05_redemptions.sql"].split("MERGE INTO redemption", 1)[1]
     assert "IS_VARCHAR(r.payload:member_id) OR IS_INTEGER(r.payload:member_id)" in merge
+
+
+def test_insert_all_has_an_else_branch_so_no_member_disappears():
+    insert = re.search(r"INSERT ALL.*?FROM incoming;", TEXTS["04_route_members.sql"], re.S).group(0)
+    assert "ELSE INTO member_unroutable" in insert
+    assert "member_unroutable" in TEXTS["03_targets.sql"]
+    assert "member_unroutable" in TEXTS["06_validations.sql"]
+
+
+def test_files_off_the_naming_spec_are_reported():
+    assert "DIRECTORY = (ENABLE = TRUE" in TEXTS["01_landing.sql"]
+    assert "v_unexpected_files" in TEXTS["01_landing.sql"]
+    assert "v_unexpected_files" in TEXTS["06_validations.sql"]

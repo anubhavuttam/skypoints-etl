@@ -45,7 +45,8 @@ CREATE OR REPLACE FILE FORMAT ff_redemption_json
 -- External stage (bucket and integration names are placeholders) --------------
 CREATE STAGE IF NOT EXISTS stg_source_feeds
   URL = 's3://skypoints-source-feeds/'
-  STORAGE_INTEGRATION = si_skypoints_feeds;
+  STORAGE_INTEGRATION = si_skypoints_feeds
+  DIRECTORY = (ENABLE = TRUE, AUTO_REFRESH = TRUE);   -- lets v_unexpected_files list it
 
 -- Raw member profiles --------------------------------------------------------
 CREATE TRANSIENT TABLE IF NOT EXISTS raw_member (
@@ -117,6 +118,14 @@ FROM (
 FILE_FORMAT = (FORMAT_NAME = 'ff_redemption_json')
 PATTERN = '.*redemptions_[0-9]{8}(_[0-9]{6}([0-9]{2})?)?\\.json'
 ON_ERROR = CONTINUE;
+
+-- Files the pipes' PATTERNs skip are never loaded and would go unnoticed (the
+-- Python pipeline quarantines and reports them). List them for 06_validations.
+CREATE OR REPLACE VIEW v_unexpected_files AS
+SELECT relative_path, size, last_modified
+FROM DIRECTORY(@stg_source_feeds)
+WHERE NOT (relative_path RLIKE 'members/(.*/)?members_[0-9]{8}(_[0-9]{6}([0-9]{2})?)?\.txt'
+        OR relative_path RLIKE 'redemptions/(.*/)?redemptions_[0-9]{8}(_[0-9]{6}([0-9]{2})?)?\.json');
 
 -- Lines that failed to parse during COPY (ON_ERROR = CONTINUE skips them) are
 -- listed here for triage, for both feeds; 06_validations reports the count.
