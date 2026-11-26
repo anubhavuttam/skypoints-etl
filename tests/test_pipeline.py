@@ -266,3 +266,11 @@ class TestCorruptResend:
         assert count(conn, "raw_member") == 5
         assert count(conn, "stg_member") == 5
         assert count(conn, "v_member_current") == 5
+
+
+def test_format_table_renders_control_characters_on_one_line():
+    from skypoints.cli import format_table
+
+    text = format_table(["name"], [("Sam\neer",), ("tab\there",)])
+    assert text.splitlines()[2:4] == [r"Sam\neer", r"tab\there"]  # shown, not printed
+    assert len(text.splitlines()) == 5  # header, rule, 2 rows, count

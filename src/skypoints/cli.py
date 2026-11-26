@@ -15,6 +15,9 @@ import duckdb
 
 from skypoints.pipeline import format_report, run
 
+# Control characters shown visibly so each row stays on one line.
+_VISIBLE = str.maketrans({"\r": "\\r", "\n": "\\n", "\t": "\\t"})
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="skypoints", description=__doc__)
@@ -68,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
 def format_table(columns: list[str], rows: list[tuple]) -> str:
     """Plain-ASCII table. DuckDB's own rendering uses box-drawing characters,
     which crash on a Windows console or pipe that encodes stdout as cp1252."""
-    cells = [["NULL" if v is None else str(v) for v in row] for row in rows]
+    cells = [["NULL" if v is None else str(v).translate(_VISIBLE) for v in row] for row in rows]
     widths = [max([len(c), *(len(r[i]) for r in cells)]) for i, c in enumerate(columns)]
 
     def line(values: list[str]) -> str:
