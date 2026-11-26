@@ -11,7 +11,7 @@ The deliverables exist in two forms that implement the same rules:
 | | What it is | Status |
 |---|---|---|
 | [`sql/snowflake/`](sql/snowflake) | The production design: DDL, loads, routing and checks for Snowflake | Written for Snowflake; **not executed against a Snowflake account** |
-| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 176 tests, 97% coverage, runs on a laptop |
+| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 177 tests, 97% coverage, runs on a laptop |
 
 The DuckDB version exists so the logic can be demonstrated and tested end to end
 without a cloud account; the Snowflake files are what would be deployed.
@@ -26,7 +26,7 @@ python -m venv .venv
 .venv/Scripts/activate            # Windows; use .venv/bin/activate elsewhere
 pip install -e ".[dev]"
 
-pytest                            # 176 tests
+pytest                            # 177 tests
 skypoints run data/sample --db out/skypoints.duckdb
 ```
 
@@ -372,7 +372,11 @@ test-first in small commits. You can follow the history with `git log`.
   - "Every rule is backed by tests" was not true for the routing invariants,
     which existed only as Snowflake SQL. They now run after every pipeline run.
   - The demo commands needed the DuckDB command-line tool, which `pip` doesn't
-    install. `skypoints query` replaces it.
+    install. `skypoints query` replaces it. Running the README commands
+    word for word in a fresh clone then found that its first version crashed
+    on Windows when output was piped. It printed box-drawing characters that
+    cp1252 can't encode, and pytest had captured UTF-8, so no test noticed. It
+    now prints plain ASCII, with a test that reproduces the cp1252 case.
   - "Adding a country is one row" overstated the Snowflake side.
   - The padding note was stale.
   - Several tests asserted too loosely; for example, a year check that would

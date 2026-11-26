@@ -166,3 +166,18 @@ class TestCli:
             assert conn.execute(
                 "SELECT age FROM table_usa WHERE member_id = '223457'"
             ).fetchone() == (45,)
+
+
+def test_query_output_survives_a_cp1252_console(tmp_path, monkeypatch):
+    # Windows pipes/redirects encode stdout as cp1252; box-drawing characters crash it.
+    import io
+    import sys
+
+    db = tmp_path / "w.duckdb"
+    main(["run", str(SAMPLE), "--db", str(db)])
+    buffer = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(buffer, encoding="cp1252"))
+    assert main(["query", "select member_id, member_name from table_canada", "--db", str(db)]) == 0
+    sys.stdout.flush()
+    text = buffer.getvalue().decode("cp1252")
+    assert "member_id" in text and "Nora" in text and "22345" in text

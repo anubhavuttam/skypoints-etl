@@ -44,7 +44,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.db.exists():
             parser.error(f"warehouse {args.db} does not exist; run `skypoints run` first")
         with duckdb.connect(str(args.db), read_only=True) as conn:
-            print(conn.sql(args.sql))
+            result = conn.execute(args.sql)
+            columns = [d[0] for d in result.description]
+            print(format_table(columns, result.fetchall()))
         return 0
 
     args.db.parent.mkdir(parents=True, exist_ok=True)
@@ -53,6 +55,22 @@ def main(argv: list[str] | None = None) -> int:
     print(format_report(report))
     print(f"\nWarehouse: {args.db}")
     return 0
+
+
+def format_table(columns: list[str], rows: list[tuple]) -> str:
+    """Plain-ASCII table. DuckDB's own rendering uses box-drawing characters,
+    which crash on a Windows console or pipe that encodes stdout as cp1252."""
+    cells = [["NULL" if v is None else str(v) for v in row] for row in rows]
+    widths = [max([len(c), *(len(r[i]) for r in cells)]) for i, c in enumerate(columns)]
+
+    def line(values: list[str]) -> str:
+        return " | ".join(v.ljust(w) for v, w in zip(values, widths, strict=True)).rstrip()
+
+    rule = "-+-".join("-" * w for w in widths)
+    body = [line(r) for r in cells]
+    return "\n".join(
+        [line(columns), rule, *body, f"({len(rows)} row{'s' if len(rows) != 1 else ''})"]
+    )
 
 
 if __name__ == "__main__":
