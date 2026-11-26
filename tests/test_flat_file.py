@@ -23,7 +23,27 @@ class TestFeedDateFromName:
     def test_extracts_yyyymmdd(self):
         assert feed_date_from_name("members_20240115.txt") == date(2024, 1, 15)
 
-    @pytest.mark.parametrize("name", ["members.txt", "members_2024.txt", "members_20241315.txt"])
+    @pytest.mark.parametrize(
+        "name", ["members_20240115_103000.txt", "members_20240115_10300045.txt"]
+    )
+    def test_accepts_optional_hhmmss_tt_time(self, name):
+        # The design document lists "YYYYMMDD, HHMMSSTT" for file date/time.
+        assert feed_date_from_name(name) == date(2024, 1, 15)
+
+    def test_fixed_width_names_sort_chronologically(self):
+        names = ["members_20240115_183000.txt", "members_20240115_090000.txt"]
+        assert sorted(names) == ["members_20240115_090000.txt", "members_20240115_183000.txt"]
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "members.txt",
+            "members_2024.txt",
+            "members_20241315.txt",
+            "members_20240115_256000.txt",  # hour 25
+            "members_20240115_1030.txt",  # time must be HHMMSS
+        ],
+    )
     def test_rejects_names_off_spec(self, name):
         with pytest.raises(FileNameError):
             feed_date_from_name(name)

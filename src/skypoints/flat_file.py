@@ -5,7 +5,10 @@ Layout (from the design document)::
     |H|Member_Name|Member_Id|...      header record, exactly one, first
     |D|Elena|223457|...               detail records
 
-File name: ``<name>_<YYYYMMDD>.<ext>``; the date is the feed (business) date.
+File name: ``<name>_<YYYYMMDD>[_<HHMMSS[TT]>].<ext>``. The date is the feed
+(business) date. The optional time (the brief's HHMMSSTT, TT = hundredths) allows
+several drops per day; because the format is fixed-width, sorting file names sorts
+them chronologically, which the routing tie-break relies on.
 
 Malformed lines become ``RawReject`` entries rather than aborting the file: one bad
 row in a billion-row feed should be quarantined, not block the load. A header that
@@ -23,11 +26,13 @@ from skypoints.models import MEMBER_FIELDS, RawMember, RawReject
 from skypoints.sources import FLAT_FILE, SourceSpec
 
 MANDATORY_HEADER_COLUMNS = ("Member_Name", "Member_Id", "Enrollment_Date")
-_FILE_DATE = re.compile(r"_(\d{8})\.[A-Za-z0-9]+$")
+_FILE_NAME = re.compile(
+    r"_(?P<date>\d{8})(?:_(?P<time>\d{6})(?P<hundredths>\d{2})?)?\.[A-Za-z0-9]+$"
+)
 
 
 class FileNameError(ValueError):
-    """The file name does not follow the <name>_<YYYYMMDD>.<ext> specification."""
+    """The file name does not follow the <name>_<YYYYMMDD>[_<HHMMSS[TT]>].<ext> spec."""
 
 
 @dataclass
@@ -37,13 +42,16 @@ class FlatFileResult:
 
 
 def feed_date_from_name(name: str) -> date:
-    match = _FILE_DATE.search(name)
+    match = _FILE_NAME.search(name)
     if not match:
-        raise FileNameError(f"{name!r} does not match <name>_<YYYYMMDD>.<ext>")
+        raise FileNameError(f"{name!r} does not match <name>_<YYYYMMDD>[_<HHMMSS[TT]>].<ext>")
     try:
-        return datetime.strptime(match.group(1), "%Y%m%d").date()
+        feed_date = datetime.strptime(match["date"], "%Y%m%d").date()
+        if match["time"]:
+            datetime.strptime(match["time"], "%H%M%S")
     except ValueError as exc:
-        raise FileNameError(f"{name!r} carries an invalid date") from exc
+        raise FileNameError(f"{name!r} carries an invalid date or time") from exc
+    return feed_date
 
 
 def read_flat_file(path: Path, spec: SourceSpec = FLAT_FILE) -> FlatFileResult:

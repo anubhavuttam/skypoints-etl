@@ -74,7 +74,10 @@ INSERT INTO stg_member (
 WITH src AS (
     SELECT
         r.* EXCLUDE (loaded_at),
-        TRY_TO_DATE(REGEXP_SUBSTR(r.source_file, '_([0-9]{8})\\.[A-Za-z0-9]+$', 1, 1, 'e', 1),
+        -- <name>_<YYYYMMDD>[_<HHMMSS[TT]>].<ext>: group 1 is the feed date.
+        TRY_TO_DATE(REGEXP_SUBSTR(r.source_file,
+                                  '_([0-9]{8})(_[0-9]{6}([0-9]{2})?)?\\.[A-Za-z0-9]+$',
+                                  1, 1, 'e', 1),
                     'YYYYMMDD')  AS feed_date,
         NULLIF(TRIM(r.member_name), '')  AS name_t,
         NULLIF(TRIM(r.member_id), '')    AS id_t,

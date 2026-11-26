@@ -88,7 +88,7 @@ FROM (
     FROM @stg_source_feeds/members/
 )
 FILE_FORMAT = (FORMAT_NAME = 'ff_member_pipe')
-PATTERN = '.*members_[0-9]{8}\\.txt'
+PATTERN = '.*members_[0-9]{8}(_[0-9]{6}([0-9]{2})?)?\\.txt'   -- <name>_<YYYYMMDD>[_<HHMMSS[TT]>]
 ON_ERROR = CONTINUE;      -- bad lines are reported by VALIDATE / COPY_HISTORY, not fatal
 
 CREATE PIPE IF NOT EXISTS pipe_redemption AUTO_INGEST = TRUE AS
@@ -98,7 +98,7 @@ FROM (
     FROM @stg_source_feeds/redemptions/
 )
 FILE_FORMAT = (FORMAT_NAME = 'ff_redemption_json')
-PATTERN = '.*redemptions_[0-9]{8}\\.json'
+PATTERN = '.*redemptions_[0-9]{8}(_[0-9]{6}([0-9]{2})?)?\\.json'
 ON_ERROR = CONTINUE;
 
 -- Lines that failed to parse during COPY land here for triage.
