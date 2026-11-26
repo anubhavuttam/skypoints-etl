@@ -32,6 +32,7 @@ from skypoints.validation import (
 from skypoints.warehouse import (
     ReconciliationIssue,
     RoutingStats,
+    check_invariants,
     create_schema,
     load_members,
     load_redemptions,
@@ -54,6 +55,7 @@ class RunReport:
     members: QualityReport = field(default_factory=QualityReport)
     reconciliation: list[ReconciliationIssue] = field(default_factory=list)
     routing: RoutingStats = field(default_factory=RoutingStats)
+    invariant_violations: dict[str, int] = field(default_factory=dict)
     redemptions_valid: int = 0
     redemptions_rejected: int = 0
 
@@ -122,6 +124,7 @@ def run(
         report.redemptions_valid += sum(r.is_valid for r in result.rows)
         report.redemptions_rejected += sum(not r.is_valid for r in result.rows)
         report.raw_rejects += len(result.rejects)
+    report.invariant_violations = check_invariants(conn)
     return report
 
 
@@ -167,4 +170,12 @@ def format_report(report: RunReport) -> str:
     lines.append(
         f"  redemptions: {report.redemptions_valid} valid, {report.redemptions_rejected} rejected"
     )
+    if report.invariant_violations:
+        lines.append("  invariants: VIOLATED (treat this run as failed)")
+        for name, count in report.invariant_violations.items():
+            lines.append(f"    x{count}  {name}")
+    else:
+        lines.append(
+            "  invariants: OK (one table per member, registry in sync, one version per txn)"
+        )
     return "\n".join(lines)

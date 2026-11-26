@@ -1,4 +1,8 @@
-"""Command line entry point: ``skypoints run data/sample --db out/skypoints.duckdb``."""
+"""Command line entry point.
+
+skypoints run data/sample --db out/skypoints.duckdb
+skypoints query "select * from v_member_current" --db out/skypoints.duckdb
+"""
 
 from __future__ import annotations
 
@@ -29,7 +33,20 @@ def main(argv: list[str] | None = None) -> int:
         help="feed date for country extracts (default: latest members_ file date)",
     )
 
+    query_cmd = sub.add_parser(
+        "query", help="run a SQL query against the warehouse (no DuckDB CLI needed)"
+    )
+    query_cmd.add_argument("sql")
+    query_cmd.add_argument("--db", type=Path, default=Path("out/skypoints.duckdb"))
+
     args = parser.parse_args(argv)
+    if args.command == "query":
+        if not args.db.exists():
+            parser.error(f"warehouse {args.db} does not exist; run `skypoints run` first")
+        with duckdb.connect(str(args.db), read_only=True) as conn:
+            print(conn.sql(args.sql))
+        return 0
+
     args.db.parent.mkdir(parents=True, exist_ok=True)
     with duckdb.connect(str(args.db)) as conn:
         report = run(conn, args.input_dir, args.as_of, args.extract_feed_date)

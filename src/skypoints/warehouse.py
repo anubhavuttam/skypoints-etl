@@ -362,6 +362,37 @@ def reconcile_staging(conn: duckdb.DuckDBPyConnection, run_id: str) -> list[Reco
     ]
 
 
+def check_invariants(conn: duckdb.DuckDBPyConnection) -> dict[str, int]:
+    """Blocking checks on the target state; returns only the violated ones.
+
+    Mirrors the 'blocking' rows of sql/snowflake/06_validations.sql. Routing is
+    designed so these are always zero; a non-zero count means a bug or a manual
+    edit, and the run should be treated as failed.
+    """
+    wrong_table = "\nUNION ALL\n".join(
+        f"SELECT member_id FROM {target_table_for(c)} WHERE country <> '{c}'" for c in COUNTRIES
+    )
+    checks = {
+        "member in more than one country table": (
+            "SELECT count(*) FROM (SELECT member_id FROM v_member_current "
+            "GROUP BY member_id HAVING count(*) > 1)"
+        ),
+        "member in the wrong country table": f"SELECT count(*) FROM ({wrong_table})",
+        "registry and country tables disagree": (
+            "SELECT count(*) FROM member_registry g "
+            "FULL OUTER JOIN v_member_current m ON m.member_id = g.member_id "
+            "AND m.country = g.country "
+            "WHERE g.member_id IS NULL OR m.member_id IS NULL"
+        ),
+        "more than one current version of a txn_id": (
+            "SELECT count(*) FROM (SELECT txn_id FROM v_redemption_current "
+            "GROUP BY txn_id HAVING count(*) > 1)"
+        ),
+    }
+    results = {name: conn.execute(sql).fetchone()[0] for name, sql in checks.items()}
+    return {name: count for name, count in results.items() if count}
+
+
 def _staged_row(s: StagedMember, run_id: str) -> list[object]:
     return [
         s.member_id,

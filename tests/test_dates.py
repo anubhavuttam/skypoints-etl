@@ -12,13 +12,18 @@ class TestParseDate:
     def test_parses_us_compact_with_leading_zero(self):
         assert parse_date("03051985", ["%m%d%Y"]) == date(1985, 3, 5)
 
-    @pytest.mark.parametrize("raw", ["3051985", 3051985, "6152022"])
-    def test_restores_leading_zero_lost_by_numeric_coercion(self, raw):
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("3051985", date(1985, 3, 5)),
+            (3051985, date(1985, 3, 5)),
+            ("6152022", date(2022, 6, 15)),
+        ],
+    )
+    def test_restores_leading_zero_lost_by_numeric_coercion(self, raw, expected):
         # Staging shows DOB "3051985" and USA.csv "6152022": a CHAR(8) date
         # went through a numeric type somewhere and lost its leading zero.
-        parsed = parse_date(raw, ["%m%d%Y"])
-        assert parsed is not None
-        assert parsed.year in (1985, 2022)
+        assert parse_date(raw, ["%m%d%Y"]) == expected
 
     def test_tries_formats_in_order(self):
         assert parse_date("2022-05-11", ["%m/%d/%Y", "%Y-%m-%d"]) == date(2022, 5, 11)

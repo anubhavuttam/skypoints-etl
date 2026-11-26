@@ -119,11 +119,11 @@ class TestStage:
 
     def test_unknown_country_is_rejected(self):
         staged = stage(raw(country="XX"))
-        assert any("country" in e for e in staged.errors)
+        assert staged.errors == ["country is not a known country code: 'XX'"]
 
     def test_missing_country_is_rejected_because_it_cannot_be_routed(self):
         staged = stage(raw(country=None))
-        assert any("country" in e for e in staged.errors)
+        assert staged.errors == ["country is required to route the member"]
 
     def test_field_length_limits(self):
         staged = stage(raw(member_id="1" * 19, tier_code="GOLDEN"))
@@ -131,7 +131,7 @@ class TestStage:
         assert any("tier_code exceeds 5" in e for e in staged.errors)
 
     def test_post_code_must_be_numeric(self):
-        assert any("post_code" in e for e in stage(raw(post_code="9A21")).errors)
+        assert stage(raw(post_code="9A21")).errors == ["post_code is not numeric: '9A21'"]
         assert stage(raw(post_code="90210")).post_code == "90210"
 
     def test_future_dob_is_rejected(self):
@@ -150,7 +150,7 @@ class TestStage:
         # Sample rows Nora (22345) and Jacob (2256) are shorter than the rest.
         staged = stage(raw(member_id="2256"))
         assert staged.is_valid
-        assert any("member_id" in w for w in staged.warnings)
+        assert staged.warnings == ["member_id shorter than 6 digits, possibly truncated: '2256'"]
 
     def test_unknown_tier_and_active_flag_are_warnings(self):
         staged = stage(raw(tier_code="BRZ", is_active="Y"))
@@ -159,8 +159,10 @@ class TestStage:
         assert any("is_active" in w for w in staged.warnings)
 
     def test_implausible_age_is_a_warning(self):
-        staged = stage(raw(dob="01011890"))
-        assert any("age" in w for w in staged.warnings)
+        # 1901 passes the before-1900 rule, so this isolates the age warning.
+        staged = stage(raw(dob="01011901"))
+        assert staged.is_valid
+        assert staged.warnings == ["age is implausible: 123"]
 
     def test_trims_and_uppercases_codes(self):
         staged = stage(raw(tier_code=" gld ", state="ca"))
@@ -192,3 +194,26 @@ class TestMemberType:
         staged = stage(raw(member_type="X"))
         assert staged.is_valid
         assert any(w.startswith("member_type is not I or C") for w in staged.warnings)
+
+
+@pytest.mark.parametrize(
+    ("field", "limit"),
+    [
+        ("member_name", 255),
+        ("member_id", 18),
+        ("tier_code", 5),
+        ("agent_name", 255),
+        ("state", 5),
+        ("post_code", 5),
+        ("is_active", 1),
+        ("member_type", 1),
+    ],
+)
+def test_every_layout_length_is_enforced(field, limit):
+    value = "1" * limit if field == "post_code" else "A" * limit
+    assert stage(raw(**{field: value})).errors == []  # exactly at the limit is fine
+    too_long = value + value[0]
+    assert any(
+        e.startswith(f"{field} exceeds {limit} characters")
+        for e in stage(raw(**{field: too_long})).errors
+    )

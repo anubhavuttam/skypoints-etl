@@ -138,3 +138,31 @@ class TestFileLevelQuarantine:
         assert report.members.total == 5
         assert "Member_Id" in report.files_rejected[0][1]
         assert "files rejected: 1" in format_report(report)
+
+
+def test_routing_invariants_hold_after_the_sample_run(loaded):
+    _, report = loaded
+    assert report.invariant_violations == {}
+    assert "invariants: OK" in format_report(report)
+
+
+class TestCli:
+    def test_query_prints_results(self, tmp_path, capsys):
+        db = tmp_path / "w.duckdb"
+        main(["run", str(SAMPLE), "--db", str(db)])
+        capsys.readouterr()
+        assert main(["query", "select member_name from table_canada", "--db", str(db)]) == 0
+        assert "Nora" in capsys.readouterr().out
+
+    def test_query_on_missing_warehouse_is_a_clear_error(self, tmp_path, capsys):
+        with pytest.raises(SystemExit):
+            main(["query", "select 1", "--db", str(tmp_path / "missing.duckdb")])
+        assert "run `skypoints run` first" in capsys.readouterr().err
+
+    def test_as_of_changes_age_and_stale(self, tmp_path, capsys):
+        db = tmp_path / "w.duckdb"
+        main(["run", str(SAMPLE), "--db", str(db), "--as-of", "2030-03-05"])
+        with duckdb.connect(str(db)) as conn:
+            assert conn.execute(
+                "SELECT age FROM table_usa WHERE member_id = '223457'"
+            ).fetchone() == (45,)

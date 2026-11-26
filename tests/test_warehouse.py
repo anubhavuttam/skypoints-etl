@@ -8,6 +8,7 @@ from skypoints.redemptions import Redemption
 from skypoints.staging import stage
 from skypoints.warehouse import (
     ReconciliationIssue,
+    check_invariants,
     create_schema,
     load_members,
     load_redemptions,
@@ -330,3 +331,30 @@ class TestTargetLengthsAreEnforced:
     def test_staging_rejects_it_first_so_routing_never_fails(self, conn):
         stats = run(conn, "r1", raw("1", "IND", member_type="Corp"), raw("2", "IND", record_no=3))
         assert stats.routed == {"table_india": 1}
+
+
+class TestInvariants:
+    """The routing invariants the README calls blocking, checked after every run."""
+
+    def test_clean_routing_has_no_violations(self, conn):
+        run(conn, "r1", raw("1", "IND"), raw("2", "USA", record_no=3))
+        assert check_invariants(conn) == {}
+
+    def test_detects_member_in_two_country_tables(self, conn):
+        run(conn, "r1", raw("1", "IND"))
+        conn.execute("INSERT INTO table_usa SELECT * REPLACE ('USA' AS country) FROM table_india")
+        assert check_invariants(conn) == {
+            "member in more than one country table": 1,
+            "registry and country tables disagree": 1,
+        }
+
+    def test_detects_member_in_the_wrong_table(self, conn):
+        run(conn, "r1", raw("1", "IND"))
+        conn.execute("UPDATE table_india SET country = 'USA'")
+        violations = check_invariants(conn)
+        assert violations["member in the wrong country table"] == 1
+
+    def test_detects_registry_drift(self, conn):
+        run(conn, "r1", raw("1", "IND"))
+        conn.execute("DELETE FROM member_registry")
+        assert check_invariants(conn) == {"registry and country tables disagree": 1}
