@@ -1,0 +1,156 @@
+"""Partner-airline redemption feed: nested JSON -> one row per transaction.
+
+Accepted shapes: a single member document (the sample), a JSON array of them, or
+newline-delimited JSON (one document per line), which is what a billion-record
+feed would realistically be, since it can be split and loaded in parallel.
+
+The grain of the flattened table is one redemption transaction, keyed by
+``txn_id``. It joins back to member profiles on ``member_id``.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+
+from skypoints.dates import InvalidDate, parse_date
+from skypoints.models import RawReject
+
+SOURCE = "redemption_feed"
+KNOWN_STATUSES = frozenset({"COMPLETED", "PENDING", "CANCELLED", "REVERSED"})
+
+
+@dataclass
+class Redemption:
+    source_file: str
+    record_no: int  # document number within the file
+    member_id: str
+    feed_date: date | None
+    txn_id: str | None
+    txn_date: date | None
+    partner: str | None
+    miles_redeemed: int | None
+    status: str | None
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def is_valid(self) -> bool:
+        return not self.errors
+
+
+@dataclass
+class RedemptionResult:
+    rows: list[Redemption] = field(default_factory=list)
+    rejects: list[RawReject] = field(default_factory=list)
+
+
+def read_redemptions(path: Path) -> RedemptionResult:
+    path = Path(path)
+    result = RedemptionResult()
+    for record_no, raw_text, document in _documents(path.read_text(encoding="utf-8")):
+        if document is None:
+            result.rejects.append(
+                RawReject(SOURCE, path.name, record_no, raw_text[:500], "not valid JSON")
+            )
+            continue
+        member_id = document.get("member_id") if isinstance(document, dict) else None
+        if not member_id:
+            result.rejects.append(
+                RawReject(SOURCE, path.name, record_no, raw_text[:500], "member_id is missing")
+            )
+            continue
+        result.rows.extend(_flatten(document, path.name, record_no))
+    _flag_duplicate_txn_ids(result.rows)
+    return result
+
+
+def _documents(text: str):
+    """Yield (record_no, raw_text, parsed_or_None) for each member document."""
+    stripped = text.strip()
+    try:
+        whole = json.loads(stripped)
+    except json.JSONDecodeError:
+        whole = None
+    if isinstance(whole, dict):
+        yield 1, stripped, whole
+        return
+    if isinstance(whole, list):
+        for i, item in enumerate(whole, start=1):
+            yield i, json.dumps(item), item
+        return
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            yield line_no, line, json.loads(line)
+        except json.JSONDecodeError:
+            yield line_no, line, None
+
+
+def _flatten(document: dict, source_file: str, record_no: int) -> list[Redemption]:
+    member_id = str(document["member_id"]).strip()
+    doc_errors: list[str] = []
+    try:
+        feed_date = parse_date(document.get("feed_date"), ["%Y%m%d"])
+    except InvalidDate as exc:
+        feed_date = None
+        doc_errors.append(f"feed_date: {exc}")
+
+    rows = []
+    for txn in document.get("redemptions") or []:
+        errors = list(doc_errors)
+        txn_id = _text(txn.get("txn_id"))
+        if txn_id is None:
+            errors.append("txn_id is mandatory")
+
+        try:
+            txn_date = parse_date(txn.get("txn_date"), ["%Y%m%d"])
+        except InvalidDate as exc:
+            txn_date = None
+            errors.append(f"txn_date: {exc}")
+        if txn_date and feed_date and txn_date > feed_date:
+            errors.append(f"txn_date {txn_date.isoformat()} is after the feed date")
+
+        miles = txn.get("miles_redeemed")
+        if isinstance(miles, bool) or not isinstance(miles, int) or miles < 0:
+            errors.append(f"miles_redeemed must be a non-negative integer: {miles!r}")
+            miles = miles if isinstance(miles, int) and not isinstance(miles, bool) else None
+
+        status = (_text(txn.get("status")) or "").upper() or None
+        if status not in KNOWN_STATUSES:
+            errors.append(f"status {status!r} is not one of {sorted(KNOWN_STATUSES)}")
+
+        rows.append(
+            Redemption(
+                source_file=source_file,
+                record_no=record_no,
+                member_id=member_id,
+                feed_date=feed_date,
+                txn_id=txn_id,
+                txn_date=txn_date,
+                partner=_text(txn.get("partner")),
+                miles_redeemed=miles,
+                status=status,
+                errors=errors,
+            )
+        )
+    return rows
+
+
+def _flag_duplicate_txn_ids(rows: list[Redemption]) -> None:
+    counts = Counter(r.txn_id for r in rows if r.txn_id is not None)
+    for row in rows:
+        if row.txn_id is not None and counts[row.txn_id] > 1:
+            row.errors.append(f"duplicate txn_id {row.txn_id!r} in feed")
+
+
+def _text(value: object) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.isoformat()
+    text = str(value).strip()
+    return text or None
