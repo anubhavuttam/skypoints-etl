@@ -108,3 +108,33 @@ def test_next_day_feed_moves_ravi_from_india_to_usa():
     ).fetchall() == [("USA", "GLD")]
     assert count(conn, "table_india") == 3  # Vikas, Rahul, Sameer remain
     conn.close()
+
+
+class TestFileLevelQuarantine:
+    """One bad file must not block the others in the same run."""
+
+    def test_bad_file_name_is_quarantined(self, tmp_path):
+        import shutil
+
+        shutil.copy(SAMPLE / "members_20240115.txt", tmp_path)
+        (tmp_path / "members_latest.txt").write_text("|H|Member_Name\n", encoding="utf-8")
+        conn = duckdb.connect(":memory:")
+        report = run(conn, tmp_path)
+        assert report.members.total == 5
+        assert [f for f, _ in report.files_rejected] == ["members_latest.txt"]
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM raw_reject WHERE source_file = 'members_latest.txt'"
+            ).fetchone()[0]
+            == 1
+        )
+
+    def test_header_missing_mandatory_column_is_quarantined(self, tmp_path):
+        import shutil
+
+        shutil.copy(SAMPLE / "members_20240115.txt", tmp_path)
+        (tmp_path / "members_20240116.txt").write_text("|H|Member_Name\n|D|X\n", encoding="utf-8")
+        report = run(duckdb.connect(":memory:"), tmp_path)
+        assert report.members.total == 5
+        assert "Member_Id" in report.files_rejected[0][1]
+        assert "files rejected: 1" in format_report(report)

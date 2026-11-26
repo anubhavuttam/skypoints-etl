@@ -60,9 +60,19 @@ def read_flat_file(path: Path, spec: SourceSpec = FLAT_FILE) -> FlatFileResult:
     result = FlatFileResult()
     header: list[str] | None = None
 
-    with path.open(encoding="utf-8") as handle:
-        for line_no, line in enumerate(handle, start=1):
-            line = line.rstrip("\r\n")
+    # Decoded line by line: one bad byte rejects one line, not the whole file.
+    with path.open("rb") as handle:
+        for line_no, raw_bytes in enumerate(handle, start=1):
+            try:
+                line = raw_bytes.decode("utf-8").rstrip("\r\n")
+            except UnicodeDecodeError:
+                printable = raw_bytes.decode("utf-8", errors="replace").rstrip("\r\n")
+                result.rejects.append(
+                    RawReject(spec.name, path.name, line_no, printable, "line is not valid UTF-8")
+                )
+                continue
+            if line_no == 1:
+                line = line.removeprefix("﻿")  # tolerate a UTF-8 byte-order mark
             if not line.strip():
                 continue
             record_type, fields = _split(line)

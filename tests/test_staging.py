@@ -180,3 +180,15 @@ class TestImplausibleDates:
 
 def test_non_ascii_digits_are_not_a_post_code():
     assert any("post_code" in e for e in stage(raw(post_code="²")).errors)
+
+
+class TestMemberType:
+    def test_member_type_longer_than_one_char_is_rejected(self):
+        # The target column is CHAR(1); "Corp" would fail the whole routing insert.
+        staged = stage(raw(member_type="Corp"))
+        assert any(e.startswith("member_type exceeds 1") for e in staged.errors)
+
+    def test_unknown_member_type_is_a_warning(self):
+        staged = stage(raw(member_type="X"))
+        assert staged.is_valid
+        assert any(w.startswith("member_type is not I or C") for w in staged.warnings)

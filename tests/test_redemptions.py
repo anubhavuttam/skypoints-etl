@@ -138,3 +138,11 @@ class TestMalformedShapes:
         path.write_text(json.dumps({"member_id": "1", "feed_date": "20240115"}))
         result = read_redemptions(path)
         assert result.rows == [] and result.rejects == []
+
+
+def test_miles_beyond_bigint_is_an_error_not_a_crash(tmp_path):
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(doc(redemptions=[txn(miles_redeemed=10**20)])))
+    row = read_redemptions(path).rows[0]
+    assert row.miles_redeemed is None
+    assert any(e.startswith("miles_redeemed") for e in row.errors)

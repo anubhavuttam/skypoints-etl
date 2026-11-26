@@ -134,3 +134,14 @@ def test_header_names_are_trimmed(tmp_path):
     )
     record = read_flat_file(path).records[0]
     assert (record.get("member_name"), record.get("member_id")) == ("Elena", "223457")
+
+
+def test_non_utf8_line_is_rejected_and_the_rest_of_the_file_loads(tmp_path):
+    path = tmp_path / "members_20240115.txt"
+    path.write_bytes(
+        b"|H|Member_Name|Member_Id|Enrollment_Date\n|D|Ren\xe9|1|20101012\n|D|Ok|2|20101012\n"
+    )
+    result = read_flat_file(path)
+    assert [r.get("member_name") for r in result.records] == ["Ok"]
+    assert result.rejects[0].record_no == 2
+    assert result.rejects[0].reason == "line is not valid UTF-8"

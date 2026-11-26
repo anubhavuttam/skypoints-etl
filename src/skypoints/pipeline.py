@@ -10,6 +10,7 @@ Input directory layout::
 from __future__ import annotations
 
 import uuid
+import zipfile
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -38,11 +39,17 @@ from skypoints.warehouse import (
     route_members,
 )
 
+# Errors that mean "this file cannot be read": bad name, missing mandatory header
+# column, wrong extract layout, undecodable JSON file, corrupt xlsx, I/O failure.
+# (UnicodeDecodeError is a ValueError.) Anything else is a bug and should surface.
+_UNREADABLE = (ValueError, OSError, zipfile.BadZipFile)
+
 
 @dataclass
 class RunReport:
     run_id: str
     files: list[str] = field(default_factory=list)
+    files_rejected: list[tuple[str, str]] = field(default_factory=list)  # (file, reason)
     raw_rejects: int = 0
     members: QualityReport = field(default_factory=QualityReport)
     reconciliation: list[ReconciliationIssue] = field(default_factory=list)
@@ -63,9 +70,20 @@ def run(
 
     raws: list[RawMember] = []
     rejects: list[RawReject] = []
-    flat_files = sorted(input_dir.glob("members_*.txt"))
-    for path in flat_files:
-        result = read_flat_file(path)
+
+    def quarantine(source: str, path: Path, exc: Exception) -> RawReject:
+        """A file that cannot be read at all is rejected whole; the run goes on."""
+        report.files_rejected.append((path.name, str(exc)))
+        return RawReject(source, path.name, 0, "", f"file rejected: {exc}")
+
+    flat_files = []
+    for path in sorted(input_dir.glob("members_*.txt")):
+        try:
+            result = read_flat_file(path)
+        except _UNREADABLE as exc:
+            rejects.append(quarantine("flat_file", path, exc))
+            continue
+        flat_files.append(path)
         raws += result.records
         rejects += result.rejects
         report.files.append(path.name)
@@ -75,7 +93,12 @@ def run(
     if extracts:
         feed = extract_feed_date or _latest_feed_date(flat_files)
         for path in extracts:
-            raws += read_extract(path, SOURCES[EXTRACT_FILES[path.stem.upper()]], feed)
+            source = EXTRACT_FILES[path.stem.upper()]
+            try:
+                raws += read_extract(path, SOURCES[source], feed)
+            except _UNREADABLE as exc:
+                rejects.append(quarantine(source, path, exc))
+                continue
             report.files.append(f"extracts/{path.name}")
 
     staged = [stage(r, as_of) for r in raws]
@@ -88,7 +111,12 @@ def run(
     report.routing = route_members(conn, report.run_id)
 
     for path in sorted(input_dir.glob("redemptions_*.json")):
-        result = read_redemptions(path)
+        try:
+            result = read_redemptions(path)
+        except _UNREADABLE as exc:
+            load_redemptions(conn, report.run_id, [], [quarantine("redemption_feed", path, exc)])
+            report.raw_rejects += 1
+            continue
         load_redemptions(conn, report.run_id, result.rows, result.rejects)
         report.files.append(path.name)
         report.redemptions_valid += sum(r.is_valid for r in result.rows)
@@ -113,6 +141,10 @@ def format_report(report: RunReport) -> str:
         f"  members:     {m.total} staged, {m.valid} valid, {m.rejected} rejected",
         f"  raw rejects: {report.raw_rejects} (unparseable lines/documents)",
     ]
+    if report.files_rejected:
+        lines.append(f"  files rejected: {len(report.files_rejected)}")
+        for name, reason in report.files_rejected:
+            lines.append(f"    {name}: {reason}")
     for rule, count in m.error_counts.most_common():
         lines.append(f"    error   x{count}  {rule}")
     for rule, count in m.warning_counts.most_common():

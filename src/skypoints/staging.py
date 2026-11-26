@@ -36,10 +36,13 @@ MAX_LENGTH = {
     "country": 5,
     "post_code": 5,
     "is_active": 1,
+    # Not in the layout; the IND extract sends it. CHAR(1) in the targets.
+    "member_type": 1,
 }
 
 KNOWN_TIERS = frozenset({"SLV", "GLD", "PLT"})
 KNOWN_ACTIVE_FLAGS = frozenset({"A", "I"})
+KNOWN_MEMBER_TYPES = frozenset({"I", "C"})  # Individual / Corporate
 # The flat-file sample's IDs are 6 digits; 22345 and 2256 look truncated.
 EXPECTED_MEMBER_ID_DIGITS = 6
 
@@ -100,6 +103,8 @@ def stage(raw: RawMember, as_of: date | None = None) -> StagedMember:
         warnings.append(f"tier_code is not a known tier: {text['tier_code']!r}")
     if text.get("is_active") and text["is_active"] not in KNOWN_ACTIVE_FLAGS:
         warnings.append(f"is_active is not A or I: {text['is_active']!r}")
+    if text.get("member_type") and text["member_type"] not in KNOWN_MEMBER_TYPES:
+        warnings.append(f"member_type is not I or C: {text['member_type']!r}")
 
     return StagedMember(
         source=raw.source,

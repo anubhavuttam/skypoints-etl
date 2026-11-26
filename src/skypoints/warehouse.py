@@ -57,10 +57,23 @@ _MEMBER_COLUMNS: tuple[tuple[str, str, bool], ...] = (
     ("run_id", "VARCHAR", True),
 )
 
-_TARGET_COLUMNS = ",\n".join(
-    f"{name} {typ}{' NOT NULL' if required else ''}{' PRIMARY KEY' if name == 'member_id' else ''}"
-    for name, typ, required in _MEMBER_COLUMNS
-)
+
+def _target_column(name: str, typ: str, required: bool) -> str:
+    ddl = f"{name} {typ}"
+    if required:
+        ddl += " NOT NULL"
+    if name == "member_id":
+        ddl += " PRIMARY KEY"
+    if "(" in typ:
+        # DuckDB ignores VARCHAR(n) lengths; Snowflake enforces them and fails the
+        # whole statement on one over-long value. The CHECK makes the reference
+        # implementation fail the same way, so tests catch a missing length rule.
+        limit = typ[typ.index("(") + 1 : -1]
+        ddl += f" CHECK (length({name}) <= {limit})"
+    return ddl
+
+
+_TARGET_COLUMNS = ",\n".join(_target_column(*column) for column in _MEMBER_COLUMNS)
 _STAGING_COLUMNS = ",\n".join(f"{name} {typ.split('(')[0]}" for name, typ, _ in _MEMBER_COLUMNS)
 _TARGET_SELECT = ", ".join(name for name, _, _ in _MEMBER_COLUMNS)
 

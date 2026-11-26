@@ -21,6 +21,8 @@ from skypoints.models import RawReject
 
 SOURCE = "redemption_feed"
 KNOWN_STATUSES = frozenset({"COMPLETED", "PENDING", "CANCELLED", "REVERSED"})
+# Largest value a BIGINT column can hold; anything above is a data error, not a crash.
+MAX_MILES = 2**63 - 1
 
 
 @dataclass
@@ -130,13 +132,14 @@ def _flatten(
             errors.append(f"txn_date is after the feed date: {txn_date.isoformat()}")
 
         miles = txn.get("miles_redeemed")
-        if isinstance(miles, bool) or not isinstance(miles, int) or miles < 0:
+        if isinstance(miles, bool) or not isinstance(miles, int) or not 0 <= miles <= MAX_MILES:
             errors.append(f"miles_redeemed must be a non-negative integer: {miles!r}")
-            miles = miles if isinstance(miles, int) and not isinstance(miles, bool) else None
+            in_range = isinstance(miles, int) and not isinstance(miles, bool)
+            miles = miles if in_range and abs(miles) <= MAX_MILES else None
 
         status = (_text(txn.get("status")) or "").upper() or None
         if status not in KNOWN_STATUSES:
-            errors.append(f"status {status!r} is not one of {sorted(KNOWN_STATUSES)}")
+            errors.append(f"status is not a known status: {status!r}")
 
         rows.append(
             Redemption(
@@ -159,7 +162,7 @@ def _flag_duplicate_txn_ids(rows: list[Redemption]) -> None:
     counts = Counter(r.txn_id for r in rows if r.txn_id is not None)
     for row in rows:
         if row.txn_id is not None and counts[row.txn_id] > 1:
-            row.errors.append(f"duplicate txn_id {row.txn_id!r} in feed")
+            row.errors.append(f"duplicate txn_id in feed: {row.txn_id!r}")
 
 
 def _text(value: object) -> str | None:

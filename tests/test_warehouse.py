@@ -314,3 +314,19 @@ class TestRedemptionVersions:
             ],
         )
         assert self.current(conn) == [("RX10092", "PENDING", 5000)]
+
+
+class TestTargetLengthsAreEnforced:
+    def test_over_long_value_cannot_reach_a_target_table(self, conn):
+        # Mirrors Snowflake, where CHAR(1) rejects "Corp" and fails the statement.
+        with pytest.raises(duckdb.ConstraintException):
+            conn.execute(
+                "INSERT INTO table_india (member_id, member_name, enrollment_date, country, "
+                "member_type, source, source_file, record_no, feed_date, run_id) VALUES "
+                "('1', 'Rahul', DATE '2022-03-05', 'IND', 'Corp', "
+                "'s', 'f', 1, DATE '2024-01-15', 'r')"
+            )
+
+    def test_staging_rejects_it_first_so_routing_never_fails(self, conn):
+        stats = run(conn, "r1", raw("1", "IND", member_type="Corp"), raw("2", "IND", record_no=3))
+        assert stats.routed == {"table_india": 1}
