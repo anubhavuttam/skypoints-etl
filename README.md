@@ -11,7 +11,7 @@ The deliverables exist in two forms that implement the same rules:
 | | What it is | Status |
 |---|---|---|
 | [`sql/snowflake/`](sql/snowflake) | The production design: DDL, loads, routing and checks for Snowflake | Written for Snowflake; **not executed against a Snowflake account** |
-| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 1,760 tests (incl. randomized), 98% coverage, runs on a laptop |
+| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 1,792 tests (incl. randomized), 98% coverage, runs on a laptop |
 
 The DuckDB version exists so the logic can be demonstrated and tested end to end
 without a cloud account; the Snowflake files are what would be deployed.
@@ -26,7 +26,7 @@ python -m venv .venv
 .venv/Scripts/activate            # Windows; use .venv/bin/activate elsewhere
 pip install -e ".[dev]"
 
-pytest                            # 1,760 tests, ~3 minutes
+pytest                            # 1,792 tests, ~4 minutes
 skypoints run data/sample --db out/skypoints.duckdb
 ```
 
@@ -223,8 +223,8 @@ Every rule below is backed by tests.
 
 | Level | Rule | Severity |
 |---|---|---|
-| File | Name matches `<name>_<YYYYMMDD>[_<HHMMSS[TT]>].<ext>`; header readable and has the mandatory columns; no column the layout doesn't define (schema drift); file readable | File quarantined in `raw_reject`; the rest of the run continues |
-| Line | Valid UTF-8; correct field count; known record type; detail after header; no second header | Line → `raw_reject` |
+| File | Name matches `<name>_<YYYYMMDD>[_<HHMMSS[TT]>].<ext>`; header readable, has the mandatory columns, no duplicate names, and no column the layout doesn't define (schema drift); file readable. A quarantined re-send never erases what its earlier good copy loaded. In Snowflake: header row must match the layout exactly (COPY is positional), and stage files off the naming spec are listed in `v_unexpected_files` | File quarantined in `raw_reject`; the rest of the run continues |
+| Line | Valid UTF-8; correct field count (extract rows too: no extra non-blank cells, no short rows, no value under a blank header); known record type; detail after header; no second header | Line → `raw_reject` |
 | Record | `member_name`, `member_id`, `enrollment_date` present | Error |
 | Record | Field lengths from the layout (e.g. `member_id` ≤ 18), plus `member_type` ≤ 1. Every length the targets enforce is checked in staging, so one bad value can't fail a whole insert | Error |
 | Record | Dates parse (compact dates exactly 8 digits); none before 1900 or after the feed date; last flight not before enrollment | Error |
@@ -233,8 +233,8 @@ Every rule below is backed by tests.
 | Set | Key column (Member Name, per the layout) unique among the run's valid rows; across all current members in Snowflake's `06` | Warning |
 | Set | `member_id` unique within a file | Warning (later line wins) |
 | Set | Landing vs staging: no row missing, no value lost without a DQ error, no value changed beyond trim/case | Reported every run; blocking in Snowflake |
-| Set | Member in exactly one country table, and the right one; registry agrees with tables; one current version per `txn_id` | Checked after every run (`check_invariants`, shown in the report); blocking in Snowflake |
-| Redemption | Document has a non-blank `member_id` (string or integer) and a valid `feed_date`; `txn_id` present and unique; valid `txn_date`, not after the feed date; non-negative integer miles; known status | Error (document-level problems reject the document) |
+| Set | Member in exactly one country table, and the right one; registry agrees with tables; one current version per `txn_id`; in Snowflake, nobody in `member_unroutable` | Checked after every run (`check_invariants`, shown in the report); blocking in Snowflake |
+| Redemption | Document has a non-blank `member_id` (string or integer) and a valid `feed_date`; `txn_id` present (a scalar, not an object, array or boolean) and unique; valid `txn_date`, not after the feed date; non-negative integer miles; known status | Error (document-level problems reject the document) |
 
 ## Assumptions
 
@@ -267,6 +267,12 @@ Each of these is a single change in one place if it turns out to be wrong.
   the source config doesn't define, the file is rejected, naming the column. The
   alternative is dropping that column's data silently. Adding the column to
   `sources.py` accepts it.
+- **Null tokens don't apply to names.** For coded and date fields, `NULL`, `NA`,
+  `N/A` and `NONE` mean missing. For `member_name` and `agent_name`, only blank
+  or `NULL` do, because "Na" is a real surname. Snowflake mirrors this: `NULL_IF`
+  lists only the name-safe tokens, and the rest are nulled per column in staging.
+- **Only extract columns that feed a mandatory field are required.** An extract
+  may omit DOB or flight date, just as the flat file may omit Post_Code.
 - **A missing country rejects the row.** Country is optional in the layout, but a
   member without one cannot be routed to a country table.
 - **Never flown means `stale_member` is NULL (unknown)**, not TRUE.
@@ -406,7 +412,7 @@ test-first in small commits. You can follow the history with `git log`.
     redemption versions, and random input directories. These found that a run
     with only the redemption feed crashed: duckdb 2.x rejects an empty
     `executemany`.
-  - **Round 3:** an independent code review found nine more:
+  - **Round 3:** a structured code review found nine more:
     - a NULL `member_id` would fail the whole Snowflake `MERGE`
     - `NULL_IF` didn't match Python's null tokens
     - extracts with no readable members file aborted the run
@@ -414,6 +420,27 @@ test-first in small commits. You can follow the history with `git log`.
     - redemption `feed_date` wasn't mandatory
     - blank `member_id`s were accepted
     - plus three minor issues
+
+  - **Rounds 4–9** repeated the review on the fixed code each time. They found
+    6, 3, 2, 2 and 1 more issues, among them:
+    - a member named "Na" was rejected as nameless
+    - Snowflake never checked header names, though its `COPY` maps by position
+    - duplicate header columns overwrote data silently
+    - a duplicated header doubled every staged row
+    - a JSON object where a scalar belongs failed the whole `MERGE`
+    - extract rows with the wrong number of cells loaded silently
+    - re-sending a corrupt file erased what its earlier copy had loaded
+    - a country without a target table made members vanish in Snowflake
+  - **Round 10's review found nothing.** A final wide run of the randomized tests
+    passed too: tens of thousands of fresh cases over the rounds, with no failure
+    after round 2.
+  - **How the reviews were run, honestly:** with Claude Code's review skill, as
+    structured passes (line by line, removed behaviour, cross-file tracing) in
+    the same session that wrote the code. They are not an independent reviewer.
+  - **A process lesson:** a few scripted edits lost backslashes on the way to the
+    file. One such slip (a regex `\\.` that became `\.`, which Snowflake reads as
+    "any character", in the SQL) was only caught
+    by looking for exactly that, and a static test now guards it.
 
   The SQL checks, the model tests and the fuzzers are now part of the suite.
 - **What I didn't take on trust:** every claim about the data comes from running
