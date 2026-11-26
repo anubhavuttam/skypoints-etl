@@ -65,6 +65,7 @@ def test_sample_data_issues_are_reported_as_warnings(loaded):
     warnings = report.members.warning_counts
     assert warnings["country code normalized"] == 2  # AU -> AUS, PHIL -> PHL
     assert warnings["member_id shorter than 6 digits, possibly truncated"] == 2
+    assert warnings["key column member_name not unique"] == 2  # Mike in AUS and USA
 
 
 def test_redemptions_join_to_elena(loaded):

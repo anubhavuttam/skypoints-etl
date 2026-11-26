@@ -1,7 +1,7 @@
 from datetime import date
 
 from skypoints.models import StagedMember
-from skypoints.validation import flag_duplicate_keys, summarize
+from skypoints.validation import flag_duplicate_keys, flag_key_column_duplicates, summarize
 
 
 def staged(
@@ -64,3 +64,29 @@ class TestSummarize:
         assert report.valid == 1
         assert report.rejected == 2
         assert report.error_counts["member_name is mandatory"] == 2
+
+
+class TestKeyColumnUniqueness:
+    """The layout marks Member Name as the key column; deliverable 5 asks for its uniqueness."""
+
+    def test_same_name_different_ids_is_flagged(self):
+        # AUS-1 "Mike" and USA-3 "Mike" in the sample extracts.
+        rows = [staged("AUS-1", member_name="Mike"), staged("USA-3", member_name=" mike ")]
+        flag_key_column_duplicates(rows)
+        assert all(
+            any(w.startswith("key column member_name not unique") for w in r.warnings) for r in rows
+        )
+
+    def test_same_name_same_id_is_not_flagged(self):
+        # One member appearing in two feeds is an update, not a key violation.
+        rows = [
+            staged("1", member_name="Ravi", source_file="members_20240115.txt"),
+            staged("1", member_name="Ravi", source_file="members_20240116.txt"),
+        ]
+        flag_key_column_duplicates(rows)
+        assert all(r.warnings == [] for r in rows)
+
+    def test_unique_names_pass(self):
+        rows = [staged("1", member_name="Elena"), staged("2", member_name="Ravi")]
+        flag_key_column_duplicates(rows)
+        assert all(r.warnings == [] for r in rows)

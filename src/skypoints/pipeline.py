@@ -22,7 +22,12 @@ from skypoints.models import RawMember, RawReject
 from skypoints.redemptions import read_redemptions
 from skypoints.sources import EXTRACT_FILES, SOURCES
 from skypoints.staging import stage
-from skypoints.validation import QualityReport, flag_duplicate_keys, summarize
+from skypoints.validation import (
+    QualityReport,
+    flag_duplicate_keys,
+    flag_key_column_duplicates,
+    summarize,
+)
 from skypoints.warehouse import (
     RoutingStats,
     create_schema,
@@ -72,6 +77,7 @@ def run(
 
     staged = [stage(r, as_of) for r in raws]
     flag_duplicate_keys(staged)
+    flag_key_column_duplicates(staged)
     load_members(conn, report.run_id, raws, rejects, staged)
     report.raw_rejects = len(rejects)
     report.members = summarize(staged)
