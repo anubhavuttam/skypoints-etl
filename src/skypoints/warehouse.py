@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 import duckdb
 
 from skypoints.countries import COUNTRIES, target_table_for
+from skypoints.dates import NULL_TOKENS
 from skypoints.models import MEMBER_FIELDS, RawMember, RawReject, StagedMember
 from skypoints.redemptions import Redemption
 
@@ -258,6 +259,77 @@ def load_redemptions(
                     for r in rejects
                 ],
             )
+
+
+@dataclass(frozen=True)
+class ReconciliationIssue:
+    source_file: str
+    column: str
+    kind: str  # "row missing" | "value lost" | "value changed"
+    rows: int
+
+
+# Columns staging may only trim / upper-case. Country is excluded from the
+# "changed" check because alias normalization (AU -> AUS) is intentional and is
+# already reported as a warning.
+_TEXT_COLUMNS = (
+    "member_name",
+    "member_id",
+    "tier_code",
+    "agent_name",
+    "state",
+    "post_code",
+    "is_active",
+    "member_type",
+)
+_ALL_COLUMNS = (*_TEXT_COLUMNS, "country", "enrollment_date", "last_flight_date", "dob")
+
+
+def reconcile_staging(conn: duckdb.DuckDBPyConnection, run_id: str) -> list[ReconciliationIssue]:
+    """Compare landing with staging, row by row and column by column.
+
+    Catches the defects visible in the brief's own staging table: Agent_Name
+    blanked on 4 of 5 rows ("value lost"), and DOB 03051985 turned into 3051985 by a
+    numeric type ("value changed"; here it is impossible by construction because
+    staging types it as DATE). A value may only disappear in staging if a DQ error
+    for that column explains why.
+    """
+    null_tokens = ", ".join(f"'{t}'" for t in sorted(NULL_TOKENS))
+
+    def present(col: str) -> str:
+        return f"(r.{col} IS NOT NULL AND upper(trim(r.{col})) NOT IN ({null_tokens}))"
+
+    parts = []
+    for col in _ALL_COLUMNS:
+        # Every DQ message starts with its column name; '|' delimits messages.
+        # (String match rather than a list lambda: lambda syntax differs across
+        # DuckDB versions.)
+        explained = f"coalesce(contains('|' || array_to_string(s.dq_errors, '|'), '|{col}'), false)"
+        parts.append(
+            f"SELECT r.source_file, '{col}', 'value lost', "
+            f"count(*) FILTER (WHERE {present(col)} AND s.{col} IS NULL AND NOT {explained}) "
+            "FROM raw_member r JOIN stg_member s USING (source_file, record_no, run_id) "
+            "WHERE r.run_id = $run GROUP BY ALL"
+        )
+    for col in _TEXT_COLUMNS:
+        parts.append(
+            f"SELECT r.source_file, '{col}', 'value changed', "
+            f"count(*) FILTER (WHERE {present(col)} AND s.{col} IS NOT NULL "
+            f"AND upper(trim(r.{col})) <> upper(s.{col})) "
+            "FROM raw_member r JOIN stg_member s USING (source_file, record_no, run_id) "
+            "WHERE r.run_id = $run GROUP BY ALL"
+        )
+    parts.append(
+        "SELECT r.source_file, '*', 'row missing', count(*) "
+        "FROM raw_member r ANTI JOIN stg_member s USING (source_file, record_no, run_id) "
+        "WHERE r.run_id = $run GROUP BY ALL"
+    )
+    rows = conn.execute("\nUNION ALL\n".join(parts), {"run": run_id}).fetchall()
+    return [
+        ReconciliationIssue(file, column, kind, count)
+        for file, column, kind, count in sorted(rows)
+        if count
+    ]
 
 
 def _staged_row(s: StagedMember, run_id: str) -> list[object]:

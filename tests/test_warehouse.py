@@ -6,7 +6,14 @@ import pytest
 from skypoints.models import MEMBER_FIELDS, RawMember
 from skypoints.redemptions import Redemption
 from skypoints.staging import stage
-from skypoints.warehouse import create_schema, load_members, load_redemptions, route_members
+from skypoints.warehouse import (
+    ReconciliationIssue,
+    create_schema,
+    load_members,
+    load_redemptions,
+    reconcile_staging,
+    route_members,
+)
 
 
 @pytest.fixture
@@ -172,3 +179,47 @@ class TestRedemptionJoin:
             "FROM v_member_redemption ORDER BY txn_id"
         ).fetchall()
         assert joined == [("RX1", "Elena", "USA", False), ("RX2", None, None, True)]
+
+
+class TestReconciliation:
+    """Raw vs staging checks, aimed at the defects in the brief's staging table."""
+
+    def five_rows(self, conn):
+        rows = [raw(str(223457 + i), "USA", record_no=i + 2, agent_name="Sam") for i in range(5)]
+        load_members(conn, "r1", rows, [], [stage(r) for r in rows])
+
+    def test_clean_load_reconciles(self, conn):
+        self.five_rows(conn)
+        assert reconcile_staging(conn, "r1") == []
+
+    def test_detects_agent_name_dropped_like_the_brief(self, conn):
+        self.five_rows(conn)
+        # The brief's staging table shows Agent_Name blank on 4 of 5 rows.
+        conn.execute("UPDATE stg_member SET agent_name = NULL WHERE record_no > 2")
+        assert reconcile_staging(conn, "r1") == [
+            ReconciliationIssue("members_20240115.txt", "agent_name", "value lost", 4)
+        ]
+
+    def test_detects_changed_values(self, conn):
+        self.five_rows(conn)
+        conn.execute("UPDATE stg_member SET member_name = 'Elen' WHERE record_no = 2")
+        assert reconcile_staging(conn, "r1") == [
+            ReconciliationIssue("members_20240115.txt", "member_name", "value changed", 1)
+        ]
+
+    def test_detects_rows_missing_from_staging(self, conn):
+        self.five_rows(conn)
+        conn.execute("DELETE FROM stg_member WHERE record_no = 6")
+        assert reconcile_staging(conn, "r1") == [
+            ReconciliationIssue("members_20240115.txt", "*", "row missing", 1)
+        ]
+
+    def test_value_nulled_with_a_dq_error_is_explained(self, conn):
+        row = raw("1", "USA", enrollment_date="2021-13-13")
+        load_members(conn, "r1", [row], [], [stage(row)])
+        assert reconcile_staging(conn, "r1") == []
+
+    def test_null_tokens_and_trimming_are_not_changes(self, conn):
+        row = raw("1", "USA", dob="NULL", tier_code=" gld ")
+        load_members(conn, "r1", [row], [], [stage(row)])
+        assert reconcile_staging(conn, "r1") == []

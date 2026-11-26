@@ -29,10 +29,12 @@ from skypoints.validation import (
     summarize,
 )
 from skypoints.warehouse import (
+    ReconciliationIssue,
     RoutingStats,
     create_schema,
     load_members,
     load_redemptions,
+    reconcile_staging,
     route_members,
 )
 
@@ -43,6 +45,7 @@ class RunReport:
     files: list[str] = field(default_factory=list)
     raw_rejects: int = 0
     members: QualityReport = field(default_factory=QualityReport)
+    reconciliation: list[ReconciliationIssue] = field(default_factory=list)
     routing: RoutingStats = field(default_factory=RoutingStats)
     redemptions_valid: int = 0
     redemptions_rejected: int = 0
@@ -81,6 +84,7 @@ def run(
     load_members(conn, report.run_id, raws, rejects, staged)
     report.raw_rejects = len(rejects)
     report.members = summarize(staged)
+    report.reconciliation = reconcile_staging(conn, report.run_id)
     report.routing = route_members(conn, report.run_id)
 
     for path in sorted(input_dir.glob("redemptions_*.json")):
@@ -113,6 +117,14 @@ def format_report(report: RunReport) -> str:
         lines.append(f"    error   x{count}  {rule}")
     for rule, count in m.warning_counts.most_common():
         lines.append(f"    warning x{count}  {rule}")
+    if report.reconciliation:
+        lines.append("  reconciliation (raw vs staging): ISSUES")
+        for issue in report.reconciliation:
+            lines.append(
+                f"    {issue.kind:<13} x{issue.rows}  {issue.column} in {issue.source_file}"
+            )
+    else:
+        lines.append("  reconciliation (raw vs staging): OK, no values lost or changed")
     lines.append("  routing:")
     for table, count in sorted(r.routed.items()):
         lines.append(f"    {table:<18} {count}")

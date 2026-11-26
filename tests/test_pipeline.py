@@ -90,3 +90,9 @@ def test_cli_runs_end_to_end(tmp_path, capsys):
     assert "13 valid" in capsys.readouterr().out
     with duckdb.connect(str(db)) as conn:
         assert count(conn, "v_member_current") == 13
+
+
+def test_staging_reconciles_with_landing(loaded):
+    _, report = loaded
+    assert report.reconciliation == []
+    assert "reconciliation (raw vs staging): OK" in format_report(report)
