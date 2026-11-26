@@ -56,13 +56,26 @@ def read_redemptions(path: Path) -> RedemptionResult:
                 RawReject(SOURCE, path.name, record_no, raw_text[:500], "not valid JSON")
             )
             continue
-        member_id = document.get("member_id") if isinstance(document, dict) else None
-        if not member_id:
-            result.rejects.append(
-                RawReject(SOURCE, path.name, record_no, raw_text[:500], "member_id is missing")
-            )
+
+        def reject(reason: str, record_no: int = record_no, raw_text: str = raw_text) -> None:
+            result.rejects.append(RawReject(SOURCE, path.name, record_no, raw_text[:500], reason))
+
+        if not isinstance(document, dict):
+            reject("document is not a JSON object")
             continue
-        result.rows.extend(_flatten(document, path.name, record_no))
+        if not document.get("member_id"):
+            reject("member_id is missing")
+            continue
+        entries = document.get("redemptions")
+        if entries is None:
+            entries = []
+        if not isinstance(entries, list):
+            reject("redemptions is not a list")
+            continue
+        transactions = [e for e in entries if isinstance(e, dict)]
+        for bad in (e for e in entries if not isinstance(e, dict)):
+            reject(f"redemption entry is not an object: {bad!r}"[:200])
+        result.rows.extend(_flatten(document, transactions, path.name, record_no))
     _flag_duplicate_txn_ids(result.rows)
     return result
 
@@ -90,7 +103,9 @@ def _documents(text: str):
             yield line_no, line, None
 
 
-def _flatten(document: dict, source_file: str, record_no: int) -> list[Redemption]:
+def _flatten(
+    document: dict, transactions: list[dict], source_file: str, record_no: int
+) -> list[Redemption]:
     member_id = str(document["member_id"]).strip()
     doc_errors: list[str] = []
     try:
@@ -100,7 +115,7 @@ def _flatten(document: dict, source_file: str, record_no: int) -> list[Redemptio
         doc_errors.append(f"feed_date: {exc}")
 
     rows = []
-    for txn in document.get("redemptions") or []:
+    for txn in transactions:
         errors = list(doc_errors)
         txn_id = _text(txn.get("txn_id"))
         if txn_id is None:
@@ -112,7 +127,7 @@ def _flatten(document: dict, source_file: str, record_no: int) -> list[Redemptio
             txn_date = None
             errors.append(f"txn_date: {exc}")
         if txn_date and feed_date and txn_date > feed_date:
-            errors.append(f"txn_date {txn_date.isoformat()} is after the feed date")
+            errors.append(f"txn_date is after the feed date: {txn_date.isoformat()}")
 
         miles = txn.get("miles_redeemed")
         if isinstance(miles, bool) or not isinstance(miles, int) or miles < 0:

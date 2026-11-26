@@ -108,3 +108,33 @@ class TestReadRedemptions:
         path.write_text(json.dumps(doc(redemptions=[txn(), txn()])))
         rows = read_redemptions(path).rows
         assert all(any("duplicate txn_id" in e for e in r.errors) for r in rows)
+
+
+class TestMalformedShapes:
+    """Shape errors must be quarantined, never crash the load."""
+
+    def test_redemptions_not_a_list_rejects_the_document(self, tmp_path):
+        path = tmp_path / "r.json"
+        path.write_text(json.dumps(doc(redemptions={"txn_id": "X"})))
+        result = read_redemptions(path)
+        assert result.rows == []
+        assert result.rejects[0].reason == "redemptions is not a list"
+
+    def test_non_object_entry_is_rejected_and_siblings_kept(self, tmp_path):
+        path = tmp_path / "r.json"
+        path.write_text(json.dumps(doc(redemptions=["oops", txn(txn_id="RX9")])))
+        result = read_redemptions(path)
+        assert [r.txn_id for r in result.rows] == ["RX9"]
+        assert result.rejects[0].reason.startswith("redemption entry is not an object")
+
+    def test_top_level_scalar_is_rejected(self, tmp_path):
+        path = tmp_path / "r.json"
+        path.write_text('{"member_id": "1", "redemptions": []}\n42\n', encoding="utf-8")
+        result = read_redemptions(path)
+        assert result.rejects[0].reason == "document is not a JSON object"
+
+    def test_missing_redemptions_key_yields_no_rows(self, tmp_path):
+        path = tmp_path / "r.json"
+        path.write_text(json.dumps({"member_id": "1", "feed_date": "20240115"}))
+        result = read_redemptions(path)
+        assert result.rows == [] and result.rejects == []
