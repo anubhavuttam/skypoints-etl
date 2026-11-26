@@ -1,0 +1,181 @@
+"""Static checks on sql/snowflake, since no Snowflake account runs it in CI.
+
+1. Every file parses with sqlglot's Snowflake dialect, including the COPY INTO
+   statements inside CREATE PIPE (which sqlglot otherwise passes through raw).
+2. Every column reference in every DML statement and view resolves against the
+   tables the DDL defines (sqlglot qualify with column validation).
+3. The INSERT ALL in 04 lines up with the 20-column target template.
+4. The record-level rule set in 02_staging.sql matches staging.py.
+
+This cannot prove the SQL runs on Snowflake, but it catches typos, missing
+columns and drift between the two implementations.
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+
+sqlglot = pytest.importorskip("sqlglot")
+from sqlglot import exp  # noqa: E402
+from sqlglot.optimizer.qualify import qualify  # noqa: E402
+
+from skypoints import staging  # noqa: E402
+from skypoints.sources import DATE_FIELDS  # noqa: E402
+
+SQL_DIR = Path(__file__).parents[1] / "sql" / "snowflake"
+TEXTS = {p.name: p.read_text(encoding="utf-8") for p in sorted(SQL_DIR.glob("*.sql"))}
+
+# sqlglot cannot know these; both are verified against Snowflake documentation.
+KNOWN_UNRESOLVABLE = {
+    "v_copy_errors": "COPY_HISTORY table function columns",
+    "ref_country": "VALUES columns are named COLUMN1..n in Snowflake",
+}
+
+
+def statements():
+    for name, text in TEXTS.items():
+        for stmt in sqlglot.parse(text, read="snowflake"):
+            if stmt is not None:
+                yield name, stmt
+
+
+def build_schema():
+    schema: dict = {"skypoints": {}}
+    current = None
+
+    def put(table: exp.Table, cols: dict) -> None:
+        parts = [p.name.lower() for p in table.parts]
+        db, name = (parts[-2], parts[-1]) if len(parts) >= 2 else (current, parts[-1])
+        schema["skypoints"].setdefault(db, {})[name] = cols
+
+    for _, stmt in statements():
+        if isinstance(stmt, exp.Use):
+            current = stmt.this.name.lower()
+        elif isinstance(stmt, exp.Create) and stmt.kind == "TABLE" and not stmt.expression:
+            if isinstance(stmt.this, exp.Schema):
+                cols = {
+                    c.name.lower(): c.args["kind"].sql() if c.args.get("kind") else "VARCHAR"
+                    for c in stmt.this.expressions
+                    if isinstance(c, exp.ColumnDef)
+                }
+                put(stmt.this.this, cols)
+            else:
+                source = stmt.find(exp.LikeProperty).this.name.lower()
+                put(stmt.this, dict(schema["skypoints"][current][source]))
+    stream = dict(schema["skypoints"]["landing"]["raw_member"])
+    stream.update(
+        dict.fromkeys(["metadata$action", "metadata$isupdate", "metadata$row_id"], "VARCHAR")
+    )
+    schema["skypoints"]["landing"]["raw_member_new"] = stream
+    return schema
+
+
+def test_every_file_parses():
+    for text in TEXTS.values():
+        sqlglot.parse(text, read="snowflake", error_level=sqlglot.ErrorLevel.RAISE)
+
+
+def test_copy_into_inside_pipes_parses():
+    bodies = re.findall(r"AUTO_INGEST = TRUE AS\s*(COPY INTO.*?;)", TEXTS["01_landing.sql"], re.S)
+    assert len(bodies) == 2
+    for body in bodies:
+        sqlglot.parse_one(re.sub(r"--[^\n]*", "", body), read="snowflake")
+
+
+def test_every_column_reference_resolves():
+    schema = build_schema()
+    current, failures, checked = None, [], 0
+    for name, stmt in statements():
+        if isinstance(stmt, exp.Use):
+            current = stmt.this.name.lower()
+            continue
+        is_ctas = isinstance(stmt, exp.Create) and stmt.expression is not None
+        is_view = isinstance(stmt, exp.Create) and stmt.kind == "VIEW"
+        if not (is_ctas or isinstance(stmt, (exp.Insert, exp.Merge, exp.Delete, exp.Update))):
+            continue
+        label = stmt.this.name if isinstance(stmt, exp.Create) else stmt.this.name
+        target = stmt.find(exp.Table).name.lower()
+        if target in KNOWN_UNRESOLVABLE or label.lower() in KNOWN_UNRESOLVABLE:
+            continue
+        checked += 1
+        try:
+            qualify(
+                stmt.copy(),
+                schema=schema,
+                dialect="snowflake",
+                catalog="skypoints",
+                db=current,
+                validate_qualify_columns=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - report every failure at once
+            failures.append(f"{name}: {label}: {str(exc).splitlines()[0]}")
+        if is_ctas or is_view:  # later statements read from these
+            q = qualify(
+                stmt.expression.copy(),
+                schema=schema,
+                dialect="snowflake",
+                catalog="skypoints",
+                db=current,
+            )
+            table = stmt.this.this if isinstance(stmt.this, exp.Schema) else stmt.this
+            parts = [p.name.lower() for p in table.parts]
+            db = parts[-2] if len(parts) >= 2 else current
+            schema["skypoints"].setdefault(db, {})[parts[-1]] = {
+                c.alias_or_name.lower(): "VARCHAR" for c in q.selects
+            }
+    assert failures == []
+    assert checked >= 15
+
+
+def test_insert_all_matches_target_template():
+    insert = sqlglot.parse_one(
+        re.search(r"(INSERT ALL.*?FROM incoming;)", TEXTS["04_route_members.sql"], re.S).group(1),
+        read="snowflake",
+    )
+    template = sqlglot.parse_one(
+        re.search(
+            r"(CREATE TABLE IF NOT EXISTS member_country_template.*?\);)",
+            TEXTS["03_targets.sql"],
+            re.S,
+        ).group(1),
+        read="snowflake",
+    )
+    columns = [c.name for c in template.this.expressions if isinstance(c, exp.ColumnDef)]
+    selected = insert.find(exp.Select).expressions
+    assert len(selected) == len(columns)
+    assert [e.alias_or_name for e in selected[:-1]] == columns[:-1]  # last is updated_at
+
+
+def _rule(message: str) -> str:
+    return message.split(":", 1)[0].strip()
+
+
+def test_record_rules_match_python():
+    sql = TEXTS["02_staging.sql"]
+    errs, rest = sql.split(") AS errs", 1)
+    errs = errs.rsplit("ARRAY_CONSTRUCT_COMPACT(", 1)[1]
+    warns = rest.split(") AS warns", 1)[0]
+    literal = r"'([^']*[a-z][^']*)', NULL\)"
+    sql_errors = {_rule(s) for s in re.findall(literal, errs)}
+    sql_warnings = {_rule(s) for s in re.findall(literal, warns)}
+
+    src = Path(staging.__file__).read_text(encoding="utf-8")
+    py_errors = {f"{n} is mandatory" for n in staging.MANDATORY}
+    py_errors |= {f"{n} exceeds {limit} characters" for n, limit in staging.MAX_LENGTH.items()}
+    py_errors |= set(DATE_FIELDS)
+    py_errors |= {f"{n} is after the feed date" for n in DATE_FIELDS}
+    py_errors |= {f"{n} is before 1900" for n in DATE_FIELDS}
+    py_errors |= {_rule(m) for m in re.findall(r'errors\.append\(\s*f?"([^"{]+?)(?::|")', src)}
+    py_warnings = {
+        _rule(m) for m in re.findall(r'warnings\.append\(\s*(?:\n\s*)?f?"([^"{]+?)(?::|")', src)
+    }
+    py_warnings.add("member_id shorter than 6 digits, possibly truncated")  # templated
+
+    # Same rule, enforced elsewhere: Python checks the file name and the field
+    # count in the reader; in SQL an over-long country already fails the lookup.
+    enforced_elsewhere_in_python = {"feed_date", "line has more fields than the header"}
+    enforced_elsewhere_in_sql = {"country exceeds 5 characters"}
+    assert sql_errors - py_errors == enforced_elsewhere_in_python
+    assert py_errors - sql_errors == enforced_elsewhere_in_sql
+    assert sql_warnings == py_warnings
