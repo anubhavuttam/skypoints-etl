@@ -11,7 +11,7 @@ The deliverables exist in two forms that implement the same rules:
 | | What it is | Status |
 |---|---|---|
 | [`sql/snowflake/`](sql/snowflake) | The production design: DDL, loads, routing and checks for Snowflake | Written for Snowflake; **not executed against a Snowflake account** |
-| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 177 tests, 97% coverage, runs on a laptop |
+| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 1,760 tests (incl. randomized), 98% coverage, runs on a laptop |
 
 The DuckDB version exists so the logic can be demonstrated and tested end to end
 without a cloud account; the Snowflake files are what would be deployed.
@@ -26,7 +26,7 @@ python -m venv .venv
 .venv/Scripts/activate            # Windows; use .venv/bin/activate elsewhere
 pip install -e ".[dev]"
 
-pytest                            # 177 tests
+pytest                            # 1,760 tests, ~3 minutes
 skypoints run data/sample --db out/skypoints.duckdb
 ```
 
@@ -223,18 +223,18 @@ Every rule below is backed by tests.
 
 | Level | Rule | Severity |
 |---|---|---|
-| File | Name matches `<name>_<YYYYMMDD>[_<HHMMSS[TT]>].<ext>`; header present with the mandatory columns; file readable | File quarantined in `raw_reject`; the rest of the run continues |
+| File | Name matches `<name>_<YYYYMMDD>[_<HHMMSS[TT]>].<ext>`; header readable and has the mandatory columns; no column the layout doesn't define (schema drift); file readable | File quarantined in `raw_reject`; the rest of the run continues |
 | Line | Valid UTF-8; correct field count; known record type; detail after header; no second header | Line → `raw_reject` |
 | Record | `member_name`, `member_id`, `enrollment_date` present | Error |
 | Record | Field lengths from the layout (e.g. `member_id` ≤ 18), plus `member_type` ≤ 1. Every length the targets enforce is checked in staging, so one bad value can't fail a whole insert | Error |
 | Record | Dates parse (compact dates exactly 8 digits); none before 1900 or after the feed date; last flight not before enrollment | Error |
 | Record | Country present and known (needed for routing); post code numeric | Error |
 | Record | Unknown tier, `is_active` not A/I, `member_type` not I/C, age > 120, short member ID, country alias | Warning |
-| Set | Key column (Member Name, per the layout) unique across members | Warning |
+| Set | Key column (Member Name, per the layout) unique among the run's valid rows; across all current members in Snowflake's `06` | Warning |
 | Set | `member_id` unique within a file | Warning (later line wins) |
 | Set | Landing vs staging: no row missing, no value lost without a DQ error, no value changed beyond trim/case | Reported every run; blocking in Snowflake |
 | Set | Member in exactly one country table, and the right one; registry agrees with tables; one current version per `txn_id` | Checked after every run (`check_invariants`, shown in the report); blocking in Snowflake |
-| Redemption | `txn_id` present and unique; valid `txn_date`; non-negative integer miles; known status | Error |
+| Redemption | Document has a non-blank `member_id` (string or integer) and a valid `feed_date`; `txn_id` present and unique; valid `txn_date`, not after the feed date; non-negative integer miles; known status | Error (document-level problems reject the document) |
 
 ## Assumptions
 
@@ -260,7 +260,13 @@ Each of these is a single change in one place if it turns out to be wrong.
 - **`Stale_Member` counts days since `Last_Flight_Date` up to the feed date.**
   Use `--as-of` to measure against another date, such as the load date.
 - **The flat-file date of birth is `MMDDYYYY`.** `03051985` is ambiguous. US-style
-  matches the USA-heavy sample. This is set in `sources.py`.
+  matches the USA-heavy sample. AUS text dates are read day-first
+  (`DD/MM/YYYY`), the Australian convention; native Excel dates aren't affected.
+  Both are set in `sources.py`.
+- **An unknown column quarantines the file.** If a header or extract has a column
+  the source config doesn't define, the file is rejected, naming the column. The
+  alternative is dropping that column's data silently. Adding the column to
+  `sources.py` accepts it.
 - **A missing country rejects the row.** Country is optional in the layout, but a
   member without one cannot be routed to a country table.
 - **Never flown means `stale_member` is NULL (unknown)**, not TRUE.
@@ -311,7 +317,8 @@ src/skypoints/
   pipeline.py     orchestration and run report
   cli.py          `skypoints run`, `skypoints query`
 sql/snowflake/    production DDL and SQL, 01–06
-tests/            unit tests per module, warehouse SQL tests, end-to-end + CLI
+tests/            unit tests per module, warehouse SQL tests, end-to-end + CLI,
+                  randomized differential tests and fuzzing, static checks of the Snowflake SQL
 ```
 
 ## How AI was used
@@ -389,6 +396,26 @@ test-first in small commits. You can follow the history with `git log`.
   upserts into their current one. The suite passes on duckdb 1.1.0, 1.2.0 and
   2.0.1. CI now runs Python 3.11–3.13, plus a job pinned to the minimum
   versions.
+- **What iterating with new methods until nothing was found caught:**
+  - **Round 1:** parsed the Snowflake SQL with sqlglot and resolved every
+    column against the DDL (no errors). Compared routing to a plain model over
+    300 random histories, and mutation-checked that model. Fuzzed the readers;
+    the fuzzer found that an undecodable header line produced one misleading
+    reject per row instead of failing the file.
+  - **Round 2:** invalid rows in the random histories, a random model of
+    redemption versions, and random input directories. These found that a run
+    with only the redemption feed crashed: duckdb 2.x rejects an empty
+    `executemany`.
+  - **Round 3:** an independent code review found nine more:
+    - a NULL `member_id` would fail the whole Snowflake `MERGE`
+    - `NULL_IF` didn't match Python's null tokens
+    - extracts with no readable members file aborted the run
+    - unknown columns were dropped silently
+    - redemption `feed_date` wasn't mandatory
+    - blank `member_id`s were accepted
+    - plus three minor issues
+
+  The SQL checks, the model tests and the fuzzers are now part of the suite.
 - **What I didn't take on trust:** every claim about the data comes from running
   the pipeline on the real sample files. The Snowflake SQL has not been run
   against an account, which is stated at the top of this file.
