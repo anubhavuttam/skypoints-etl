@@ -11,10 +11,13 @@ The deliverables exist in two forms that implement the same rules:
 | | What it is | Status |
 |---|---|---|
 | [`sql/snowflake/`](sql/snowflake) | The production design: DDL, loads, routing and checks for Snowflake | Written for Snowflake; **not executed against a Snowflake account** |
-| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 136 tests, 97% coverage, runs on a laptop |
+| [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 140 tests, 98% coverage, runs on a laptop |
 
 The DuckDB version exists so the logic can be demonstrated and tested end to end
 without a cloud account; the Snowflake files are what would be deployed.
+Snowflake ingests the two daily feeds the brief names (the member flat file and the
+redemption JSON). The three country datasets (AUS/USA/IND) are read by the Python
+pipeline only, through the same per-source config.
 
 ## Quick start
 
@@ -23,7 +26,7 @@ python -m venv .venv
 .venv/Scripts/activate            # Windows; use .venv/bin/activate elsewhere
 pip install -e ".[dev]"
 
-pytest                            # 136 tests
+pytest                            # 140 tests
 skypoints run data/sample --db out/skypoints.duckdb
 ```
 
@@ -204,7 +207,7 @@ Every rule below is backed by tests.
 | Line | Correct field count; known record type; detail after header; no second header | Line → `raw_reject` |
 | Record | `member_name`, `member_id`, `enrollment_date` present | Error |
 | Record | Field lengths from the layout (e.g. `member_id` ≤ 18) | Error |
-| Record | Dates parse; none after the feed date; last flight not before enrollment | Error |
+| Record | Dates parse (compact dates exactly 8 digits); none before 1900 or after the feed date; last flight not before enrollment | Error |
 | Record | Country present and known (needed for routing); post code numeric | Error |
 | Record | Unknown tier, `is_active` not A/I, age > 120, short member ID, country alias | Warning |
 | Set | Key column (Member Name, per the layout) unique across members | Warning |
@@ -240,6 +243,32 @@ Each of these is a single change in one place if it turns out to be wrong.
   feed date, or `--extract-feed-date`.
 - **The sample datasets were view-only on SharePoint**, so the files in
   `data/sample/extracts` were re-created cell for cell. See [`data/README.md`](data/README.md).
+
+## Staging columns vs the brief's staging table
+
+The brief's intermediate table uses short names. The staging table keeps the
+layout's names instead, so every column traces back to the design document:
+
+| Brief's staging table | `stg_member` | Note |
+|---|---|---|
+| Name | `member_name` | |
+| Mem_Id | `member_id` | |
+| Enroll_Dt | `enrollment_date` | `DATE`, not text |
+| Flight_Dt | `last_flight_date` | `DATE`, not text |
+| TIER | `tier_code` | |
+| Agent_Name | `agent_name` | Blank in the brief for 4 of 5 rows; reconciliation catches this |
+| State | `state` | |
+| County | `country` | Typo in the brief; normalized to ISO alpha-3 |
+| DOB | `dob` | `DATE`, so `3051985` cannot happen |
+| FLAG | `is_active` | |
+| *(none)* | `post_code`, `member_type` | From the layout / IND extract |
+| *(none)* | `age`, `stale_member` | Derived (deliverable 2) |
+| *(none)* | `is_valid`, `dq_errors`, `dq_warnings`, lineage columns | DQ results and traceability |
+
+**Where member data lives.** The brief says developers need to know where member
+data is available. `member_registry` answers that for any `member_id` (current
+country, plus the feed and line it came from), and `v_member_current` is the
+union of all country tables.
 
 ## Project layout
 
@@ -286,6 +315,13 @@ test-first in small commits. You can follow the history with `git log`.
   staging table (Agent_Name blanked, a misspelled column). It rejected file names
   with the HHMMSSTT time part. And it had no written explanation of the
   redemption join. Each was fixed in its own commit.
+- **What a third pass, re-reading the code against the layout, caught:** the
+  leading-zero repair for dates was also applied to `YYYYMMDD` fields, so a
+  truncated `2010101` loaded as the year 201. Python's `strptime` would also have
+  read it as 2010-10-01. The Snowflake age formula disagreed with the Python one
+  for 29 February birthdays. Both are fixed: the SQL age formula was checked
+  against Python on edge cases through DuckDB, which counts year boundaries the
+  same way Snowflake does.
 - **What I didn't take on trust:** every claim about the data comes from running
   the pipeline on the real sample files. The Snowflake SQL has not been run
   against an account, which is stated at the top of this file.
