@@ -91,13 +91,13 @@ def stage(raw: RawMember, as_of: date | None = None) -> StagedMember:
 
     age = age_on(dates["dob"], as_of)
     if age is not None and age > MAX_PLAUSIBLE_AGE:
-        warnings.append(f"age {age} is implausible")
+        warnings.append(f"age is implausible: {age}")
 
     _check_member_id_shape(text.get("member_id"), spec.id_namespace, warnings)
     if text.get("tier_code") and text["tier_code"] not in KNOWN_TIERS:
-        warnings.append(f"tier_code {text['tier_code']!r} is not a known tier")
+        warnings.append(f"tier_code is not a known tier: {text['tier_code']!r}")
     if text.get("is_active") and text["is_active"] not in KNOWN_ACTIVE_FLAGS:
-        warnings.append(f"is_active {text['is_active']!r} is not A or I")
+        warnings.append(f"is_active is not A or I: {text['is_active']!r}")
 
     return StagedMember(
         source=raw.source,
@@ -136,26 +136,28 @@ def _check_country(raw: str | None, errors: list[str], warnings: list[str]) -> s
     try:
         iso3 = normalize_country(raw)
     except UnknownCountry:
-        errors.append(f"country {raw!r} is not a known country code")
+        errors.append(f"country is not a known country code: {raw!r}")
         return None
     if iso3 != raw.upper():
-        warnings.append(f"country {raw!r} normalized to {iso3!r}")
+        warnings.append(f"country code normalized: {raw!r} -> {iso3!r}")
     return iso3
 
 
 def _check_post_code(value: str | None, errors: list[str]) -> None:
     if value is not None and not value.isdigit():
-        errors.append(f"post_code {value!r} is not numeric")
+        errors.append(f"post_code is not numeric: {value!r}")
 
 
 def _check_chronology(dates: dict[str, date | None], feed_date: date, errors: list[str]) -> None:
     for name in ("dob", "enrollment_date", "last_flight_date"):
         value = dates[name]
         if value is not None and value > feed_date:
-            errors.append(f"{name} is after the feed date ({value.isoformat()})")
+            errors.append(f"{name} is after the feed date: {value.isoformat()}")
     enrolled, flown = dates["enrollment_date"], dates["last_flight_date"]
     if enrolled and flown and flown < enrolled:
-        errors.append(f"last_flight_date {flown.isoformat()} is before enrollment")
+        errors.append(
+            f"last_flight_date is before enrollment: {flown.isoformat()} < {enrolled.isoformat()}"
+        )
 
 
 def _check_member_id_shape(
@@ -165,6 +167,6 @@ def _check_member_id_shape(
         return
     if member_id.isdigit() and len(member_id) < EXPECTED_MEMBER_ID_DIGITS:
         warnings.append(
-            f"member_id {member_id!r} is shorter than {EXPECTED_MEMBER_ID_DIGITS} digits; "
-            "possibly truncated"
+            f"member_id shorter than {EXPECTED_MEMBER_ID_DIGITS} digits, possibly truncated: "
+            f"{member_id!r}"
         )

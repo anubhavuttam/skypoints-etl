@@ -1,0 +1,42 @@
+"""Command line entry point: ``skypoints run data/sample --db out/skypoints.duckdb``."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import date
+from pathlib import Path
+
+import duckdb
+
+from skypoints.pipeline import format_report, run
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="skypoints", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    run_cmd = sub.add_parser("run", help="load an input directory into the warehouse")
+    run_cmd.add_argument("input_dir", type=Path)
+    run_cmd.add_argument("--db", type=Path, default=Path("out/skypoints.duckdb"))
+    run_cmd.add_argument(
+        "--as-of",
+        type=date.fromisoformat,
+        help="date for Age/Stale_Member (default: each record's feed date)",
+    )
+    run_cmd.add_argument(
+        "--extract-feed-date",
+        type=date.fromisoformat,
+        help="feed date for country extracts (default: latest members_ file date)",
+    )
+
+    args = parser.parse_args(argv)
+    args.db.parent.mkdir(parents=True, exist_ok=True)
+    with duckdb.connect(str(args.db)) as conn:
+        report = run(conn, args.input_dir, args.as_of, args.extract_feed_date)
+    print(format_report(report))
+    print(f"\nWarehouse: {args.db}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
