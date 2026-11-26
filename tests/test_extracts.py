@@ -49,7 +49,7 @@ class TestReadExtract:
     def test_missing_mapped_column_fails_fast(self, tmp_path):
         path = tmp_path / "USA.csv"
         path.write_text("ID,Name\n1,Sam\n", encoding="utf-8")
-        with pytest.raises(ValueError, match="TierCode"):
+        with pytest.raises(ValueError, match="EnrollmentDate"):
             read_extract(path, SOURCES["usa_extract"], FEED)
 
     def test_unsupported_extension(self, tmp_path):
@@ -75,3 +75,27 @@ def test_aus_text_dates_are_day_first():
     assert parse_date("05/11/2022", SOURCES["aus_extract"].formats_for("last_flight_date")) == date(
         2022, 11, 5
     )
+
+
+def test_duplicate_extract_column_fails_the_file(tmp_path):
+    path = tmp_path / "USA.csv"
+    path.write_text(
+        "ID,Name,TierCode,EnrollmentDate,FlightDate,ID\n1,Sam,PLT,6152022,8202022,9\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="duplicate column.*ID"):
+        read_extract(path, SOURCES["usa_extract"], FEED)
+
+
+def test_optional_extract_column_may_be_absent(tmp_path):
+    path = tmp_path / "USA.csv"
+    path.write_text("ID,Name,EnrollmentDate\n1,Sam,6152022\n", encoding="utf-8")
+    records = read_extract(path, SOURCES["usa_extract"], FEED)
+    assert records[0].get("tier_code") is None and records[0].get("member_name") == "Sam"
+
+
+def test_mandatory_extract_column_must_be_present(tmp_path):
+    path = tmp_path / "USA.csv"
+    path.write_text("ID,TierCode\n1,PLT\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Name.*EnrollmentDate|EnrollmentDate.*Name"):
+        read_extract(path, SOURCES["usa_extract"], FEED)

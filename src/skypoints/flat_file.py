@@ -119,6 +119,9 @@ def _check_header(header: list[str], spec: SourceSpec) -> None:
     missing = [c for c in MANDATORY_HEADER_COLUMNS if c not in header]
     if missing:
         raise ValueError(f"header is missing mandatory columns: {', '.join(missing)}")
+    duplicates = sorted({c for c in header if c and header.count(c) > 1})
+    if duplicates:  # the later column would silently overwrite the earlier one
+        raise ValueError(f"duplicate header column(s): {', '.join(duplicates)}")
     # Schema drift: a column the layout does not define would otherwise be
     # dropped silently (landing stores mapped columns only), so fail the file.
     unknown = [c for c in header if c and c not in spec.column_map]

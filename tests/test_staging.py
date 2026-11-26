@@ -223,3 +223,19 @@ def test_as_of_before_dob_gives_a_warning_not_a_silent_negative_age():
     staged = stage(raw(), as_of=date(1980, 1, 1))
     assert any(w.startswith("as-of date is before the date of birth") for w in staged.warnings)
     assert staged.age is None
+
+
+class TestNullTokensRespectNames:
+    @pytest.mark.parametrize("name", ["Na", "NA", "None", "N/A"])
+    def test_a_name_that_looks_like_a_null_token_is_kept(self, name):
+        staged = stage(raw(member_name=name, agent_name=name))
+        assert staged.is_valid, staged.errors
+        assert (staged.member_name, staged.agent_name) == (name, name)
+
+    def test_blank_and_literal_null_names_are_still_missing(self):
+        assert "member_name is mandatory" in stage(raw(member_name="NULL")).errors
+        assert "member_name is mandatory" in stage(raw(member_name="  ")).errors
+
+    def test_coded_fields_still_treat_na_as_missing(self):
+        staged = stage(raw(tier_code="NA", dob="n/a"))
+        assert (staged.tier_code, staged.dob) == (None, None)

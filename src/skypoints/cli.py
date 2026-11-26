@@ -7,6 +7,7 @@ skypoints query "select * from v_member_current" --db out/skypoints.duckdb
 from __future__ import annotations
 
 import argparse
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -44,7 +45,14 @@ def main(argv: list[str] | None = None) -> int:
         if not args.db.exists():
             parser.error(f"warehouse {args.db} does not exist; run `skypoints run` first")
         with duckdb.connect(str(args.db), read_only=True) as conn:
-            result = conn.execute(args.sql)
+            try:
+                result = conn.execute(args.sql)
+            except duckdb.Error as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            if result.description is None:  # statement with no result set
+                print("OK")
+                return 0
             columns = [d[0] for d in result.description]
             print(format_table(columns, result.fetchall()))
         return 0

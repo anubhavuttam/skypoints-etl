@@ -162,3 +162,13 @@ def test_unknown_header_column_fails_the_file_instead_of_dropping_data(tmp_path)
     )
     with pytest.raises(ValueError, match="unknown header column.*PostCode"):
         read_flat_file(path)
+
+
+def test_duplicate_header_column_fails_the_file(tmp_path):
+    path = write(
+        tmp_path,
+        "|H|Member_Name|Member_Id|Member_Id|Enrollment_Date",
+        "|D|Elena|223457|999999|20101012",
+    )
+    with pytest.raises(ValueError, match="duplicate header column.*Member_Id"):
+        read_flat_file(path)

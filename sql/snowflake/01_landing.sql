@@ -30,10 +30,11 @@ CREATE OR REPLACE FILE FORMAT ff_member_pipe
   SKIP_HEADER = 0
   TRIM_SPACE = TRUE
   EMPTY_FIELD_AS_NULL = TRUE
-  -- Same tokens as skypoints.dates.NULL_TOKENS (Python compares case-insensitively,
-  -- NULL_IF is case-sensitive, so each casing is listed). test_sql_static checks it.
-  NULL_IF = ('', 'NULL', 'Null', 'null', 'NONE', 'None', 'none', 'NA', 'Na', 'na',
-             'N/A', 'N/a', 'n/a')
+  -- NULL_IF applies to every column, names included, so it lists only tokens that
+  -- are safe for a name: blank and NULL (each casing; NULL_IF is case-sensitive).
+  -- NA / N/A / NONE are nulled per column in 02_staging, for coded and date
+  -- fields only: "Na" is a real surname. Mirrors staging.FREE_TEXT_NULL_TOKENS.
+  NULL_IF = ('', 'NULL', 'Null', 'null')
   ERROR_ON_COLUMN_COUNT_MISMATCH = FALSE
   ENCODING = 'UTF8';
 

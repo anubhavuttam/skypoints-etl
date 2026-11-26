@@ -73,9 +73,42 @@ INSERT INTO stg_member (
     country, post_code, dob, is_active, member_type, age, stale_member, source, source_file,
     record_no, feed_date, run_id, is_valid, dq_errors, dq_warnings
 )
-WITH src AS (
+WITH tok AS (
+    -- NA / N/A / NONE mean "missing" for coded and date fields only (names keep
+    -- them: "Na" is a real surname). Same rule as staging._clean in Python.
     SELECT
-        r.* EXCLUDE (loaded_at),
+        r.* EXCLUDE (loaded_at, member_id, enrollment_date, last_flight_date, tier_code,
+                     state, country, post_code, dob, is_active, member_type),
+        IFF(UPPER(TRIM(r.member_id))        IN ('NA', 'N/A', 'NONE'), NULL, r.member_id)        AS member_id,
+        IFF(UPPER(TRIM(r.enrollment_date))  IN ('NA', 'N/A', 'NONE'), NULL, r.enrollment_date)  AS enrollment_date,
+        IFF(UPPER(TRIM(r.last_flight_date)) IN ('NA', 'N/A', 'NONE'), NULL, r.last_flight_date) AS last_flight_date,
+        IFF(UPPER(TRIM(r.tier_code))        IN ('NA', 'N/A', 'NONE'), NULL, r.tier_code)        AS tier_code,
+        IFF(UPPER(TRIM(r.state))            IN ('NA', 'N/A', 'NONE'), NULL, r.state)            AS state,
+        IFF(UPPER(TRIM(r.country))          IN ('NA', 'N/A', 'NONE'), NULL, r.country)          AS country,
+        IFF(UPPER(TRIM(r.post_code))        IN ('NA', 'N/A', 'NONE'), NULL, r.post_code)        AS post_code,
+        IFF(UPPER(TRIM(r.dob))              IN ('NA', 'N/A', 'NONE'), NULL, r.dob)              AS dob,
+        IFF(UPPER(TRIM(r.is_active))        IN ('NA', 'N/A', 'NONE'), NULL, r.is_active)        AS is_active,
+        IFF(UPPER(TRIM(r.member_type))      IN ('NA', 'N/A', 'NONE'), NULL, r.member_type)      AS member_type
+    FROM skypoints.landing.raw_member_new r
+    WHERE r.record_type = 'D'
+),
+hdr AS (
+    -- COPY maps by position, so a file whose columns are reordered or renamed
+    -- would load into the wrong fields. Its header must match the layout
+    -- exactly (Python maps by name and quarantines such files instead).
+    SELECT source_file,
+           member_name = 'Member_Name' AND member_id = 'Member_Id'
+           AND enrollment_date = 'Enrollment_Date' AND last_flight_date = 'Last_Flight_Date'
+           AND tier_code = 'Tier_Code' AND agent_name = 'Agent_Name' AND state = 'State'
+           AND country = 'Country' AND dob = 'DOB' AND is_active = 'Is_Active'
+           AND overflow IS NULL                                        AS header_ok
+    FROM skypoints.landing.raw_member_new
+    WHERE record_type = 'H'
+),
+src AS (
+    SELECT
+        r.*,
+        COALESCE(h.header_ok, FALSE)     AS header_ok,
         -- <name>_<YYYYMMDD>[_<HHMMSS[TT]>].<ext>: group 1 is the feed date.
         TRY_TO_DATE(REGEXP_SUBSTR(r.source_file,
                                   '_([0-9]{8})(_[0-9]{6}([0-9]{2})?)?\\.[A-Za-z0-9]+$',
@@ -92,8 +125,8 @@ WITH src AS (
             TRY_TO_DATE(r.last_flight_date, 'YYYYMMDD'), NULL)             AS flight_d,
         IFF(r.dob RLIKE '[0-9]{7,8}',
             TRY_TO_DATE(LPAD(r.dob, 8, '0'), 'MMDDYYYY'), NULL)            AS dob_d
-    FROM skypoints.landing.raw_member_new r
-    WHERE r.record_type = 'D'
+    FROM tok r
+    LEFT JOIN hdr h ON h.source_file = r.source_file
 ),
 typed AS (
     SELECT s.*, c.iso3,
@@ -127,6 +160,7 @@ FROM (
             IFF(last_flight_date IS NOT NULL AND flight_d IS NULL, 'last_flight_date: invalid date', NULL),
             IFF(dob IS NOT NULL AND dob_d IS NULL, 'dob: invalid date', NULL),
             IFF(feed_date IS NULL, 'feed_date: file name has no valid YYYYMMDD', NULL),
+            IFF(NOT header_ok, 'header does not match the layout (columns renamed, reordered or duplicated)', NULL),
             IFF(country_t IS NULL, 'country is required to route the member', NULL),
             IFF(country_t IS NOT NULL AND iso3 IS NULL, 'country is not a known country code', NULL),
             IFF(LENGTH(name_t) > 255, 'member_name exceeds 255 characters', NULL),

@@ -16,15 +16,22 @@ from openpyxl import load_workbook
 
 from skypoints.models import MEMBER_FIELDS, RawMember
 from skypoints.sources import SourceSpec
+from skypoints.staging import MANDATORY
 
 
 def read_extract(path: Path, spec: SourceSpec, feed_date: date) -> list[RawMember]:
     path = Path(path)
     rows = _iter_rows(path)
     header = [str(h).strip() if h is not None else "" for h in next(rows, [])]
-    missing = [c for c in spec.column_map if c not in header]
+    # Only columns feeding a mandatory field are required; optional ones (DOB,
+    # flight date, tier, ...) may be absent, as Post_Code may in the flat file.
+    required = [c for c, field in spec.column_map.items() if field in MANDATORY]
+    missing = [c for c in required if c not in header]
     if missing:
         raise ValueError(f"{path.name}: missing expected columns: {', '.join(missing)}")
+    duplicates = sorted({c for c in header if c and header.count(c) > 1})
+    if duplicates:
+        raise ValueError(f"{path.name}: duplicate column(s): {', '.join(duplicates)}")
     unknown = [c for c in header if c and c not in spec.column_map]
     if unknown:  # schema drift: never drop a column silently
         raise ValueError(

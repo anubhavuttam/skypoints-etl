@@ -48,6 +48,11 @@ EXPECTED_MEMBER_ID_DIGITS = 6
 
 _UPPERCASE_FIELDS = ("tier_code", "state", "is_active", "member_type")
 
+# Free-text names: only blank or a literal NULL means missing. "Na" is a real
+# (Korean) surname and must not be read as the N/A token that coded fields use.
+FREE_TEXT_FIELDS = frozenset({"member_name", "agent_name"})
+FREE_TEXT_NULL_TOKENS = frozenset({"", "NULL"})
+
 
 def age_on(dob: date | None, as_of: date) -> int | None:
     if dob is None:
@@ -68,7 +73,7 @@ def stage(raw: RawMember, as_of: date | None = None) -> StagedMember:
     errors: list[str] = []
     warnings: list[str] = []
 
-    text = {k: _clean(v) for k, v in raw.values.items()}
+    text = {k: _clean(k, v) for k, v in raw.values.items()}
     for name in _UPPERCASE_FIELDS:
         if text.get(name):
             text[name] = text[name].upper()
@@ -133,8 +138,13 @@ def stage(raw: RawMember, as_of: date | None = None) -> StagedMember:
     )
 
 
-def _clean(value: str | None) -> str | None:
-    return None if is_null(value) else str(value).strip()
+def _clean(field: str, value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if field in FREE_TEXT_FIELDS:
+        return None if text.upper() in FREE_TEXT_NULL_TOKENS else text
+    return None if is_null(text) else text
 
 
 def _check_country(raw: str | None, errors: list[str], warnings: list[str]) -> str | None:

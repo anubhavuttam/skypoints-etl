@@ -99,3 +99,9 @@ def test_invalid_rows_do_not_count_for_key_column_uniqueness():
     ]
     flag_key_column_duplicates(rows)
     assert rows[0].warnings == []
+
+
+def test_invalid_rows_do_not_count_as_duplicate_member_ids():
+    rows = [staged("1", record_no=2, errors=["enrollment_date: bad"]), staged("1", record_no=3)]
+    flag_duplicate_keys(rows)
+    assert rows[1].warnings == []

@@ -211,3 +211,20 @@ def test_extracts_without_a_readable_members_file_are_quarantined_not_fatal(tmp_
     rejected = dict(report.files_rejected)
     assert set(rejected) == {"members_20240115.txt", "AUS.xlsx", "IND.csv", "USA.csv"}
     assert "no feed date" in rejected["USA.csv"]
+
+
+class TestQueryErrors:
+    def test_sql_error_is_a_clean_message(self, tmp_path, capsys):
+        db = tmp_path / "w.duckdb"
+        main(["run", str(SAMPLE), "--db", str(db)])
+        capsys.readouterr()
+        assert main(["query", "selct 1", "--db", str(db)]) == 1
+        captured = capsys.readouterr()
+        assert "Traceback" not in captured.err and "error" in captured.err.lower()
+
+    def test_non_select_statement_does_not_crash(self, tmp_path, capsys):
+        db = tmp_path / "w.duckdb"
+        main(["run", str(SAMPLE), "--db", str(db)])
+        capsys.readouterr()
+        assert main(["query", "SET threads = 1", "--db", str(db)]) == 0
+        assert "Success" in capsys.readouterr().out  # DuckDB reports a status row

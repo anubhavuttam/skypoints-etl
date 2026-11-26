@@ -174,7 +174,11 @@ def test_record_rules_match_python():
 
     # Same rule, enforced elsewhere: Python checks the file name and the field
     # count in the reader; in SQL an over-long country already fails the lookup.
-    enforced_elsewhere_in_python = {"feed_date", "line has more fields than the header"}
+    enforced_elsewhere_in_python = {
+        "feed_date",
+        "line has more fields than the header",
+        "header does not match the layout (columns renamed, reordered or duplicated)",
+    }
     enforced_elsewhere_in_sql = {"country exceeds 5 characters"}
     assert sql_errors - py_errors == enforced_elsewhere_in_python
     assert py_errors - sql_errors == enforced_elsewhere_in_sql
@@ -185,14 +189,24 @@ def test_record_rules_match_python():
     assert sql_warnings - py_warnings == set()
 
 
-def test_null_if_covers_python_null_tokens_in_every_casing():
+def test_null_tokens_split_like_python():
+    """NULL_IF (all columns, names included) holds only the name-safe tokens; the
+    other tokens are nulled per column in 02_staging, as staging._clean does."""
     from skypoints.dates import NULL_TOKENS
+    from skypoints.staging import FREE_TEXT_NULL_TOKENS
 
     null_if = re.search(r"NULL_IF = \((.*?)\)", TEXTS["01_landing.sql"], re.S).group(1)
     listed = set(re.findall(r"'([^']*)'", null_if))
-    for token in NULL_TOKENS:
-        for variant in {token, token.lower(), token.capitalize()}:
-            assert variant in listed, variant
+    expected = {v for t in FREE_TEXT_NULL_TOKENS for v in (t, t.lower(), t.capitalize())}
+    assert listed == expected
+
+    tok = TEXTS["02_staging.sql"].split("WITH tok AS (", 1)[1].split("hdr AS (", 1)[0]
+    coded_tokens = set(re.findall(r"IN \(([^)]*)\)", tok))
+    assert len(coded_tokens) == 1  # every column uses the same list
+    in_sql = set(re.findall(r"'([^']*)'", coded_tokens.pop()))
+    assert in_sql == {t for t in NULL_TOKENS if t not in FREE_TEXT_NULL_TOKENS}
+    for field in ("member_name", "agent_name"):
+        assert f"r.{field})" not in tok  # names are never token-nulled
 
 
 def test_redemption_merge_never_inserts_a_null_member_id():

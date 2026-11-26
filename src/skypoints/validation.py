@@ -24,7 +24,7 @@ def flag_duplicate_keys(rows: list[StagedMember]) -> None:
     """
     groups: dict[tuple[str, str], list[StagedMember]] = defaultdict(list)
     for row in rows:
-        if row.member_id is not None:
+        if row.is_valid and row.member_id is not None:
             groups[(row.source_file, row.member_id)].append(row)
     for (_, member_id), dupes in groups.items():
         if len(dupes) > 1:
