@@ -19,13 +19,15 @@
 
 USE SCHEMA skypoints.core;
 
+-- Unbounded types on purpose: invalid versions are stored with their dq_errors,
+-- so a junk status or an over-long member_id must not make the MERGE fail.
 CREATE TABLE IF NOT EXISTS redemption (
     txn_id          VARCHAR      NOT NULL,
-    member_id       VARCHAR(18)  NOT NULL,
+    member_id       VARCHAR      NOT NULL,
     txn_date        DATE,
     partner         VARCHAR,
-    miles_redeemed  NUMBER(12),
-    status          VARCHAR(16),
+    miles_redeemed  NUMBER(38),
+    status          VARCHAR,
     feed_date       DATE,
     source_file     VARCHAR      NOT NULL,
     record_no       NUMBER       NOT NULL,

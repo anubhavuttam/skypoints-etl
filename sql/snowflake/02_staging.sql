@@ -31,7 +31,8 @@ CREATE TRANSIENT TABLE IF NOT EXISTS stg_member (
     dob               DATE,
     is_active         VARCHAR,
     member_type       VARCHAR,
-    age               NUMBER(3),        -- derived
+    age               NUMBER(5),        -- derived; wide enough for the invalid rows
+                                        -- staging must also hold (DOB year 0001)
     stale_member      BOOLEAN,          -- derived: > 90 days since last flight
     source            VARCHAR,
     source_file       VARCHAR,
@@ -133,6 +134,11 @@ FROM (
             IFF(LENGTH(tier_t) > 5, 'tier_code exceeds 5 characters', NULL),
             IFF(LENGTH(TRIM(state)) > 5, 'state exceeds 5 characters', NULL),
             IFF(LENGTH(TRIM(is_active)) > 1, 'is_active exceeds 1 characters', NULL),
+            -- Every length the target DDL enforces must be checked here; otherwise
+            -- one over-long value fails the whole INSERT ALL in 04.
+            IFF(LENGTH(TRIM(agent_name)) > 255, 'agent_name exceeds 255 characters', NULL),
+            IFF(LENGTH(TRIM(member_type)) > 1, 'member_type exceeds 1 characters', NULL),
+            IFF(overflow IS NOT NULL, 'line has more fields than the header', NULL),
             IFF(post_code IS NOT NULL AND NOT TRIM(post_code) RLIKE '[0-9]+', 'post_code is not numeric', NULL),
             IFF(LENGTH(TRIM(post_code)) > 5, 'post_code exceeds 5 characters', NULL),
             IFF(dob_d < '1900-01-01'::DATE, 'dob is before 1900', NULL),
@@ -148,7 +154,8 @@ FROM (
             IFF(id_t RLIKE '[0-9]{1,5}', 'member_id shorter than 6 digits, possibly truncated', NULL),
             IFF(tier_t NOT IN ('SLV', 'GLD', 'PLT'), 'tier_code is not a known tier', NULL),
             IFF(UPPER(TRIM(is_active)) NOT IN ('A', 'I'), 'is_active is not A or I', NULL),
-            IFF(age_y > 120, 'age is implausible', NULL)
+            IFF(age_y > 120, 'age is implausible', NULL),
+            IFF(UPPER(TRIM(member_type)) NOT IN ('I', 'C'), 'member_type is not I or C', NULL)
         ) AS warns
     FROM typed t
 );

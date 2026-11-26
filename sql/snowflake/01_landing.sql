@@ -58,6 +58,7 @@ CREATE TRANSIENT TABLE IF NOT EXISTS raw_member (
     is_active         VARCHAR,
     post_code         VARCHAR,          -- in the layout, absent from the sample header
     member_type       VARCHAR,          -- only some country extracts send this
+    overflow          VARCHAR,          -- an 11th data field ($13); must be NULL (see COPY)
     source            VARCHAR      NOT NULL,
     source_file       VARCHAR      NOT NULL,
     record_no         NUMBER       NOT NULL,
@@ -79,13 +80,21 @@ CREATE TRANSIENT TABLE IF NOT EXISTS raw_redemption (
 -- own pipe mapping $11 -> post_code and $12/$13 -> dob/is_active. The header row
 -- itself is landed, so 06_validations can assert which shape each file has.
 -- (The Python reader maps by header name and handles both shapes.)
+--
+-- Field-count check: with ERROR_ON_COLUMN_COUNT_MISMATCH = FALSE, COPY would
+-- silently drop extra fields. $13 is landed as `overflow`; staging rejects any
+-- line where it is not NULL. A line with FEWER fields cannot be told apart from
+-- trailing blank optional fields this way. Catching that too needs the line
+-- landed whole (FIELD_DELIMITER = NONE) and split in staging, which is the next
+-- step if the source system is known to drop fields. The Python reader does
+-- reject short lines.
 CREATE PIPE IF NOT EXISTS pipe_member_flat_file AUTO_INGEST = TRUE AS
 COPY INTO raw_member (
     record_type, member_name, member_id, enrollment_date, last_flight_date, tier_code,
-    agent_name, state, country, dob, is_active, source, source_file, record_no
+    agent_name, state, country, dob, is_active, overflow, source, source_file, record_no
 )
 FROM (
-    SELECT $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+    SELECT $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
            'flat_file',
            METADATA$FILENAME,
            METADATA$FILE_ROW_NUMBER
