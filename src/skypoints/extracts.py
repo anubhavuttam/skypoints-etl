@@ -25,6 +25,11 @@ def read_extract(path: Path, spec: SourceSpec, feed_date: date) -> list[RawMembe
     missing = [c for c in spec.column_map if c not in header]
     if missing:
         raise ValueError(f"{path.name}: missing expected columns: {', '.join(missing)}")
+    unknown = [c for c in header if c and c not in spec.column_map]
+    if unknown:  # schema drift: never drop a column silently
+        raise ValueError(
+            f"{path.name}: unknown column(s) not in the source config: {', '.join(unknown)}"
+        )
 
     records = []
     for row_no, row in enumerate(rows, start=2):

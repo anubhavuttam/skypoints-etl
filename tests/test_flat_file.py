@@ -152,3 +152,13 @@ def test_undecodable_header_fails_the_file_not_every_row(tmp_path):
     path.write_bytes(b"|H|Member_Name|Member_Id|Enrollment_Date\xff\n|D|Elena|1|20101012\n")
     with pytest.raises(ValueError, match="header is not valid UTF-8"):
         read_flat_file(path)
+
+
+def test_unknown_header_column_fails_the_file_instead_of_dropping_data(tmp_path):
+    path = write(
+        tmp_path,
+        HEADER + "|PostCode",
+        "|D|Elena|223457|20101012|20121013|GLD|Sam|CA|USA|03051985|A|90210",
+    )
+    with pytest.raises(ValueError, match="unknown header column.*PostCode"):
+        read_flat_file(path)

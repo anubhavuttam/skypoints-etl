@@ -65,7 +65,7 @@ def read_redemptions(path: Path) -> RedemptionResult:
         if not isinstance(document, dict):
             reject("document is not a JSON object")
             continue
-        if not document.get("member_id"):
+        if _member_id(document.get("member_id")) is None:
             reject("member_id is missing")
             continue
         entries = document.get("redemptions")
@@ -108,13 +108,18 @@ def _documents(text: str):
 def _flatten(
     document: dict, transactions: list[dict], source_file: str, record_no: int
 ) -> list[Redemption]:
-    member_id = str(document["member_id"]).strip()
+    member_id = _member_id(document["member_id"])
     doc_errors: list[str] = []
     try:
         feed_date = parse_date(document.get("feed_date"), ["%Y%m%d"])
     except InvalidDate as exc:
         feed_date = None
         doc_errors.append(f"feed_date: {exc}")
+    else:
+        # Versioning (latest valid version per txn_id) and the txn_date check
+        # both depend on it, so a document without one cannot be trusted.
+        if feed_date is None:
+            doc_errors.append("feed_date is mandatory")
 
     rows = []
     for txn in transactions:
@@ -163,6 +168,14 @@ def _flag_duplicate_txn_ids(rows: list[Redemption]) -> None:
     for row in rows:
         if row.txn_id is not None and counts[row.txn_id] > 1:
             row.errors.append(f"duplicate txn_id in feed: {row.txn_id!r}")
+
+
+def _member_id(value: object) -> str | None:
+    """A member_id is a non-blank string or an integer; anything else is missing."""
+    if isinstance(value, bool) or not isinstance(value, str | int):
+        return None
+    text = str(value).strip()
+    return text or None
 
 
 def _text(value: object) -> str | None:

@@ -61,7 +61,9 @@ AUS_EXTRACT = SourceSpec(
         "Date of Enrollment": "enrollment_date",
         "Date of Flight": "last_flight_date",
     },
-    date_formats={f: ("%Y-%m-%d", "%m/%d/%Y") for f in DATE_FIELDS},
+    # Native Excel dates bypass these; text cells are read the Australian way,
+    # day first (05/11/2022 is 5 November).
+    date_formats={f: ("%Y-%m-%d", "%d/%m/%Y") for f in DATE_FIELDS},
     constants={"country": "AUS"},
     id_namespace="AUS",
 )

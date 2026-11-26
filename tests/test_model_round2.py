@@ -143,17 +143,11 @@ def test_pipeline_survives_random_input_directories(seed, tmp_path):
     if (tmp_path / "extracts").exists() and rng.random() < 0.3:
         (tmp_path / "extracts" / "USA.csv").write_text("wrong,header\n1,2\n", encoding="utf-8")
 
-    has_flat_file = any(p.name == "members_20240115.txt" for p in tmp_path.glob("members_*.txt"))
     conn = duckdb.connect(":memory:")
-    if (tmp_path / "extracts").exists() and not has_flat_file:
-        # Extracts carry no date of their own: without a readable members_ file
-        # the run must say so clearly rather than guess.
-        try:
-            run_pipeline(conn, tmp_path)
-        except ValueError as exc:
-            assert "extract" in str(exc)
-            return
-    report = run_pipeline(conn, tmp_path)
+    report = run_pipeline(conn, tmp_path)  # must never raise
     assert report.invariant_violations == {}
+    if (tmp_path / "extracts").exists() and not report.files[:1]:
+        # No readable members_ file: extracts have no feed date and are quarantined.
+        assert any("no feed date" in reason for _, reason in report.files_rejected)
     assert report.reconciliation == []
     conn.close()

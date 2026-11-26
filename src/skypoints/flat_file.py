@@ -89,7 +89,7 @@ def read_flat_file(path: Path, spec: SourceSpec = FLAT_FILE) -> FlatFileResult:
                 reject("duplicate header record")
             elif record_type == "H":
                 header = fields
-                _check_header(header)
+                _check_header(header, spec)
             elif record_type == "D":
                 if header is None:
                     reject("detail record before header")
@@ -115,10 +115,15 @@ def _split(line: str) -> tuple[str, list[str]]:
     return parts[0].strip().upper(), [p.strip() for p in parts[1:]]
 
 
-def _check_header(header: list[str]) -> None:
+def _check_header(header: list[str], spec: SourceSpec) -> None:
     missing = [c for c in MANDATORY_HEADER_COLUMNS if c not in header]
     if missing:
         raise ValueError(f"header is missing mandatory columns: {', '.join(missing)}")
+    # Schema drift: a column the layout does not define would otherwise be
+    # dropped silently (landing stores mapped columns only), so fail the file.
+    unknown = [c for c in header if c and c not in spec.column_map]
+    if unknown:
+        raise ValueError(f"unknown header column(s), not in the layout: {', '.join(unknown)}")
 
 
 def _to_canonical(header: list[str], fields: list[str], spec: SourceSpec) -> dict[str, str | None]:

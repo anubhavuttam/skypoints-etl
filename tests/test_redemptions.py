@@ -2,6 +2,8 @@ import json
 from datetime import date
 from pathlib import Path
 
+import pytest
+
 from skypoints.redemptions import read_redemptions
 
 SAMPLE = Path(__file__).parents[1] / "data" / "sample" / "redemptions_20240115.json"
@@ -146,3 +148,24 @@ def test_miles_beyond_bigint_is_an_error_not_a_crash(tmp_path):
     row = read_redemptions(path).rows[0]
     assert row.miles_redeemed is None
     assert any(e.startswith("miles_redeemed") for e in row.errors)
+
+
+class TestReviewFindings:
+    def test_missing_feed_date_is_an_error(self, tmp_path):
+        path = tmp_path / "r.json"
+        path.write_text(json.dumps({"member_id": "1", "redemptions": [txn()]}))
+        row = read_redemptions(path).rows[0]
+        assert "feed_date is mandatory" in row.errors
+
+    @pytest.mark.parametrize("member_id", ["   ", True, {"a": 1}, [1], 1.5])
+    def test_blank_or_non_scalar_member_id_rejects_the_document(self, tmp_path, member_id):
+        path = tmp_path / "r.json"
+        path.write_text(json.dumps(doc(member_id=member_id)))
+        result = read_redemptions(path)
+        assert result.rows == []
+        assert result.rejects[0].reason == "member_id is missing"
+
+    def test_integer_member_id_is_accepted(self, tmp_path):
+        path = tmp_path / "r.json"
+        path.write_text(json.dumps(doc(member_id=223457)))
+        assert read_redemptions(path).rows[0].member_id == "223457"

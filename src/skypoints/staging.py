@@ -95,6 +95,9 @@ def stage(raw: RawMember, as_of: date | None = None) -> StagedMember:
     _check_chronology(dates, raw.feed_date, errors)
 
     age = age_on(dates["dob"], as_of)
+    if age is not None and age < 0:
+        warnings.append(f"as-of date is before the date of birth: {as_of.isoformat()}")
+        age = None
     if age is not None and age > MAX_PLAUSIBLE_AGE:
         warnings.append(f"age is implausible: {age}")
 

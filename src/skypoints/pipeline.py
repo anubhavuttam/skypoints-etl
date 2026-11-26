@@ -92,16 +92,21 @@ def run(
 
     extract_dir = input_dir / "extracts"
     extracts = sorted(p for p in extract_dir.glob("*") if p.stem.upper() in EXTRACT_FILES)
-    if extracts:
-        feed = extract_feed_date or _latest_feed_date(flat_files)
-        for path in extracts:
-            source = EXTRACT_FILES[path.stem.upper()]
-            try:
-                raws += read_extract(path, SOURCES[source], feed)
-            except _UNREADABLE as exc:
-                rejects.append(quarantine(source, path, exc))
-                continue
-            report.files.append(f"extracts/{path.name}")
+    feed = extract_feed_date or _latest_feed_date(flat_files)
+    no_feed_date = ValueError(
+        "no feed date: extracts carry none of their own and no members_ file was "
+        "readable; pass --extract-feed-date"
+    )
+    for path in extracts:
+        source = EXTRACT_FILES[path.stem.upper()]
+        try:
+            if feed is None:
+                raise no_feed_date
+            raws += read_extract(path, SOURCES[source], feed)
+        except _UNREADABLE as exc:
+            rejects.append(quarantine(source, path, exc))
+            continue
+        report.files.append(f"extracts/{path.name}")
 
     staged = [stage(r, as_of) for r in raws]
     flag_duplicate_keys(staged)
@@ -128,12 +133,9 @@ def run(
     return report
 
 
-def _latest_feed_date(flat_files: list[Path]) -> date:
-    if not flat_files:
-        raise ValueError(
-            "extracts carry no feed date; pass extract_feed_date or include a members_ file"
-        )
-    return max(feed_date_from_name(p.name) for p in flat_files)
+def _latest_feed_date(flat_files: list[Path]) -> date | None:
+    """Feed date for the extracts, which carry none: the latest members_ file."""
+    return max((feed_date_from_name(p.name) for p in flat_files), default=None)
 
 
 def format_report(report: RunReport) -> str:

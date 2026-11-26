@@ -217,3 +217,9 @@ def test_every_layout_length_is_enforced(field, limit):
         e.startswith(f"{field} exceeds {limit} characters")
         for e in stage(raw(**{field: too_long})).errors
     )
+
+
+def test_as_of_before_dob_gives_a_warning_not_a_silent_negative_age():
+    staged = stage(raw(), as_of=date(1980, 1, 1))
+    assert any(w.startswith("as-of date is before the date of birth") for w in staged.warnings)
+    assert staged.age is None

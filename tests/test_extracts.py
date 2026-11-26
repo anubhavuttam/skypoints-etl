@@ -57,3 +57,21 @@ class TestReadExtract:
         path.write_bytes(b"")
         with pytest.raises(ValueError, match="unsupported"):
             read_extract(path, SOURCES["usa_extract"], FEED)
+
+
+def test_unknown_extract_column_fails_the_file(tmp_path):
+    path = tmp_path / "USA.csv"
+    path.write_text(
+        "ID,Name,TierCode,EnrollmentDate,FlightDate,Email\n1,Sam,PLT,6152022,8202022,x@y\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unknown column.*Email"):
+        read_extract(path, SOURCES["usa_extract"], FEED)
+
+
+def test_aus_text_dates_are_day_first():
+    from skypoints.dates import parse_date
+
+    assert parse_date("05/11/2022", SOURCES["aus_extract"].formats_for("last_flight_date")) == date(
+        2022, 11, 5
+    )

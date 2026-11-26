@@ -90,3 +90,12 @@ class TestKeyColumnUniqueness:
         rows = [staged("1", member_name="Elena"), staged("2", member_name="Ravi")]
         flag_key_column_duplicates(rows)
         assert all(r.warnings == [] for r in rows)
+
+
+def test_invalid_rows_do_not_count_for_key_column_uniqueness():
+    rows = [
+        staged("1", member_name="Mike"),
+        staged("2", member_name="Mike", errors=["enrollment_date is mandatory"]),
+    ]
+    flag_key_column_duplicates(rows)
+    assert rows[0].warnings == []

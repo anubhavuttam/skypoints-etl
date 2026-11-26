@@ -57,12 +57,15 @@ USING (
              LATERAL FLATTEN(input => r.payload:redemptions) f
         WHERE r.source_file = $source_file
           AND IS_ARRAY(r.payload:redemptions)       -- other shapes: see 06_validations
+          -- redemption.member_id is NOT NULL: one document without it would fail
+          -- the whole MERGE. Such documents are counted in 06_validations.
+          AND NULLIF(TRIM(r.payload:member_id::VARCHAR), '') IS NOT NULL
           AND IS_OBJECT(f.value)
     )
     SELECT flat.* EXCLUDE (txn, copies_in_file),
         ARRAY_CONSTRUCT_COMPACT(
             -- Cast first: a JSON null is a VARIANT null, not SQL NULL.
-            IFF(member_id IS NULL, 'member_id is mandatory', NULL),
+            IFF(feed_date IS NULL, 'feed_date is mandatory', NULL),
             IFF(txn_date IS NULL, 'txn_date: invalid date', NULL),
             IFF(txn_date > feed_date, 'txn_date is after the feed date', NULL),
             IFF(TYPEOF(txn:miles_redeemed) <> 'INTEGER' OR txn:miles_redeemed::NUMBER < 0,

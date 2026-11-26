@@ -198,3 +198,16 @@ class TestPartialArrivals:
         report = run(duckdb.connect(":memory:"), tmp_path)
         assert (report.members.total, report.redemptions_valid) == (0, 0)
         assert report.invariant_violations == {}
+
+
+def test_extracts_without_a_readable_members_file_are_quarantined_not_fatal(tmp_path):
+    import shutil
+
+    shutil.copytree(SAMPLE / "extracts", tmp_path / "extracts")
+    shutil.copy(SAMPLE / "redemptions_20240115.json", tmp_path)
+    (tmp_path / "members_20240115.txt").write_text("|H|Member_Name\n", encoding="utf-8")
+    report = run(duckdb.connect(":memory:"), tmp_path)
+    assert report.redemptions_valid == 2
+    rejected = dict(report.files_rejected)
+    assert set(rejected) == {"members_20240115.txt", "AUS.xlsx", "IND.csv", "USA.csv"}
+    assert "no feed date" in rejected["USA.csv"]

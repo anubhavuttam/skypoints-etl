@@ -38,14 +38,15 @@ def flag_key_column_duplicates(rows: list[StagedMember]) -> None:
 
     A name shared by different member_ids breaks the layout's key assumption, so
     anything downstream keyed on name would merge two people. Compared trimmed and
-    case-insensitively across the whole run.
+    case-insensitively across the valid rows of the run. Across runs, the
+    Snowflake check in 06_validations compares all current members.
     """
     ids_by_name: dict[str, set[str]] = defaultdict(set)
     for row in rows:
-        if row.member_name and row.member_id:
+        if row.is_valid and row.member_name and row.member_id:
             ids_by_name[row.member_name.strip().casefold()].add(row.member_id)
     for row in rows:
-        if not row.member_name:
+        if not row.is_valid or not row.member_name:
             continue
         ids = ids_by_name.get(row.member_name.strip().casefold(), set())
         if len(ids) > 1:

@@ -178,4 +178,24 @@ def test_record_rules_match_python():
     enforced_elsewhere_in_sql = {"country exceeds 5 characters"}
     assert sql_errors - py_errors == enforced_elsewhere_in_python
     assert py_errors - sql_errors == enforced_elsewhere_in_sql
-    assert sql_warnings == py_warnings
+    # Python-only: Snowflake has no --as-of; its age is always against the feed
+    # date, where a DOB after the feed date is already an error.
+    python_only_warnings = {"as-of date is before the date of birth"}
+    assert py_warnings - sql_warnings == python_only_warnings
+    assert sql_warnings - py_warnings == set()
+
+
+def test_null_if_covers_python_null_tokens_in_every_casing():
+    from skypoints.dates import NULL_TOKENS
+
+    null_if = re.search(r"NULL_IF = \((.*?)\)", TEXTS["01_landing.sql"], re.S).group(1)
+    listed = set(re.findall(r"'([^']*)'", null_if))
+    for token in NULL_TOKENS:
+        for variant in {token, token.lower(), token.capitalize()}:
+            assert variant in listed, variant
+
+
+def test_redemption_merge_never_inserts_a_null_member_id():
+    merge = TEXTS["05_redemptions.sql"].split("MERGE INTO redemption", 1)[1]
+    assert "NULLIF(TRIM(r.payload:member_id::VARCHAR), '') IS NOT NULL" in merge
+    assert "'feed_date is mandatory'" in merge
