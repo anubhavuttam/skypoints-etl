@@ -49,3 +49,15 @@ class TestParseDate:
     def test_requires_at_least_one_format(self):
         with pytest.raises(ValueError):
             parse_date("20101012", [])
+
+
+class TestLeadingZeroRepairScope:
+    """Only month-first or day-first compact formats can lose a leading zero."""
+
+    def test_truncated_yyyymmdd_is_not_padded_into_year_201(self):
+        # "2010101" is a truncated 20101012-style date, not 0201-01-01.
+        with pytest.raises(InvalidDate):
+            parse_date("2010101", ["%Y%m%d"])
+
+    def test_day_first_compact_format_is_repaired(self):
+        assert parse_date("5031985", ["%d%m%Y"]) == date(1985, 3, 5)

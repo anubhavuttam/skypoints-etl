@@ -21,6 +21,8 @@ from skypoints.sources import DATE_FIELDS, SOURCES
 
 STALE_AFTER_DAYS = 90
 MAX_PLAUSIBLE_AGE = 120
+# Guards against mis-parsed or sentinel dates (0001-01-01, 1800-01-01, ...).
+EARLIEST_PLAUSIBLE_DATE = date(1900, 1, 1)
 
 MANDATORY = ("member_name", "member_id", "enrollment_date")
 
@@ -153,6 +155,8 @@ def _check_chronology(dates: dict[str, date | None], feed_date: date, errors: li
         value = dates[name]
         if value is not None and value > feed_date:
             errors.append(f"{name} is after the feed date: {value.isoformat()}")
+        if value is not None and value < EARLIEST_PLAUSIBLE_DATE:
+            errors.append(f"{name} is before 1900: {value.isoformat()}")
     enrolled, flown = dates["enrollment_date"], dates["last_flight_date"]
     if enrolled and flown and flown < enrolled:
         errors.append(

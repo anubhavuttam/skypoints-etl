@@ -29,9 +29,13 @@ def parse_date(value: object, formats: Sequence[str]) -> date | None:
     """Parse ``value`` with the first matching format.
 
     Returns ``None`` for null-like values. Native ``date``/``datetime`` values (as
-    read from Excel) pass through. Digit-only values shorter than 8 characters are
-    left-padded with zeros before matching compact formats, which repairs dates
-    that lost a leading zero after being stored as a number ("3051985").
+    read from Excel) pass through.
+
+    Compact formats (no separators, e.g. ``%Y%m%d``) must match exactly 8 digits;
+    ``strptime`` alone would read "2010101" as 2010-10-01. The one repair: for
+    formats that start with the month or day, a 7-digit value is left-padded, since
+    those dates lose a leading zero when stored as a number ("3051985"). Year-first
+    values are never padded; "2010101" is a truncated date, not the year 201.
     """
     if not formats:
         raise ValueError("at least one date format is required")
@@ -45,8 +49,13 @@ def parse_date(value: object, formats: Sequence[str]) -> date | None:
     text = str(value).strip()
     for fmt in formats:
         candidate = text
-        if _is_compact(fmt) and text.isdigit() and len(text) < _COMPACT_WIDTH:
-            candidate = text.zfill(_COMPACT_WIDTH)
+        if _is_compact(fmt):
+            if not text.isdigit():
+                continue
+            if len(text) == _COMPACT_WIDTH - 1 and fmt[:2] in {"%m", "%d"}:
+                candidate = text.zfill(_COMPACT_WIDTH)
+            if len(candidate) != _COMPACT_WIDTH:
+                continue
         try:
             return datetime.strptime(candidate, fmt).date()
         except ValueError:

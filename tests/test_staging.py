@@ -166,3 +166,13 @@ class TestStage:
         staged = stage(raw(tier_code=" gld ", state="ca"))
         assert staged.tier_code == "GLD"
         assert staged.state == "CA"
+
+
+class TestImplausibleDates:
+    def test_dates_before_1900_are_rejected(self):
+        staged = stage(raw(enrollment_date="18991231"))
+        assert any(e.startswith("enrollment_date is before 1900") for e in staged.errors)
+
+    def test_dob_before_1900_is_rejected(self):
+        staged = stage(raw(dob="12311899"))
+        assert any(e.startswith("dob is before 1900") for e in staged.errors)
