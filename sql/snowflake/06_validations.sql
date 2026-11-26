@@ -63,6 +63,11 @@ SELECT 'blocking', 'file name without a valid feed date', COUNT(DISTINCT source_
 FROM skypoints.staging.stg_member
 WHERE feed_date IS NULL
 
+-- Lines COPY skipped (malformed CSV or JSON), both feeds, last 7 days.
+UNION ALL
+SELECT 'report', 'lines skipped by COPY (see landing.v_copy_errors)', COALESCE(SUM(error_count), 0)
+FROM skypoints.landing.v_copy_errors
+
 -- Reporting: issues of the kind visible in the sample data.
 UNION ALL
 SELECT 'report', 'rows rejected in staging (see dq_errors)', COUNT(*)

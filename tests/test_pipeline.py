@@ -228,3 +228,13 @@ class TestQueryErrors:
         capsys.readouterr()
         assert main(["query", "SET threads = 1", "--db", str(db)]) == 0
         assert "Success" in capsys.readouterr().out  # DuckDB reports a status row
+
+
+def test_raw_reject_count_is_lines_only_files_listed_separately(tmp_path):
+    import shutil
+
+    shutil.copy(SAMPLE / "members_20240115.txt", tmp_path)
+    (tmp_path / "members_latest.txt").write_text("|H|x\n", encoding="utf-8")
+    report = run(duckdb.connect(":memory:"), tmp_path)
+    assert report.raw_rejects == 0
+    assert len(report.files_rejected) == 1

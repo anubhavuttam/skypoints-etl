@@ -102,7 +102,7 @@ def run(
         try:
             if feed is None:
                 raise no_feed_date
-            raws += read_extract(path, SOURCES[source], feed)
+            raws += read_extract(path, SOURCES[source], feed, rejects=rejects)
         except _UNREADABLE as exc:
             rejects.append(quarantine(source, path, exc))
             continue
@@ -112,7 +112,8 @@ def run(
     flag_duplicate_keys(staged)
     flag_key_column_duplicates(staged)
     load_members(conn, report.run_id, raws, rejects, staged)
-    report.raw_rejects = len(rejects)
+    # Line/row rejects only; whole files are listed under files_rejected.
+    report.raw_rejects = sum(1 for r in rejects if r.record_no)
     report.members = summarize(staged)
     report.reconciliation = reconcile_staging(conn, report.run_id)
     report.routing = route_members(conn, report.run_id)
@@ -122,7 +123,6 @@ def run(
             result = read_redemptions(path)
         except _UNREADABLE as exc:
             load_redemptions(conn, report.run_id, [], [quarantine("redemption_feed", path, exc)])
-            report.raw_rejects += 1
             continue
         load_redemptions(conn, report.run_id, result.rows, result.rejects)
         report.files.append(path.name)
@@ -144,7 +144,7 @@ def format_report(report: RunReport) -> str:
         f"Run {report.run_id}",
         f"  files:       {', '.join(report.files) or '(none)'}",
         f"  members:     {m.total} staged, {m.valid} valid, {m.rejected} rejected",
-        f"  raw rejects: {report.raw_rejects} (unparseable lines/documents)",
+        f"  raw rejects: {report.raw_rejects} (unparseable lines, rows or documents)",
     ]
     if report.files_rejected:
         lines.append(f"  files rejected: {len(report.files_rejected)}")

@@ -14,13 +14,17 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
-from skypoints.models import MEMBER_FIELDS, RawMember
+from skypoints.models import MEMBER_FIELDS, RawMember, RawReject
 from skypoints.sources import SourceSpec
 from skypoints.staging import MANDATORY
 
 
-def read_extract(path: Path, spec: SourceSpec, feed_date: date) -> list[RawMember]:
+def read_extract(
+    path: Path, spec: SourceSpec, feed_date: date, rejects: list[RawReject] | None = None
+) -> list[RawMember]:
+    """Read one extract. Malformed rows go to ``rejects`` (if given), never reshaped."""
     path = Path(path)
+    rejects = rejects if rejects is not None else []
     rows = _iter_rows(path)
     header = [str(h).strip() if h is not None else "" for h in next(rows, [])]
     # Only columns feeding a mandatory field are required; optional ones (DOB,
@@ -42,6 +46,12 @@ def read_extract(path: Path, spec: SourceSpec, feed_date: date) -> list[RawMembe
     for row_no, row in enumerate(rows, start=2):
         if all(_is_blank(v) for v in row):
             continue
+        problem = _row_problem(header, row)
+        if problem:
+            rejects.append(
+                RawReject(spec.name, path.name, row_no, ",".join(map(str, row))[:500], problem)
+            )
+            continue
         values: dict[str, str | None] = dict.fromkeys(MEMBER_FIELDS)
         for column, raw in zip(header, row, strict=False):
             canonical = spec.column_map.get(column)
@@ -54,6 +64,21 @@ def read_extract(path: Path, spec: SourceSpec, feed_date: date) -> list[RawMembe
     return records
 
 
+def _row_problem(header: list[str], row: list[object]) -> str | None:
+    """Same contract as the flat file: the row must fit the header exactly.
+    Trailing blank cells (common in CSVs saved from Excel) are tolerated."""
+    width = len(header)
+    used = len(row)
+    while used > width and _is_blank(row[used - 1]):
+        used -= 1
+    if used != width:
+        return f"expected {width} cells, got {used}"
+    for column, value in zip(header, row, strict=False):
+        if not column and not _is_blank(value):
+            return f"value {value!r} under a column with no header"
+    return None
+
+
 def _iter_rows(path: Path) -> Iterator[list[object]]:
     suffix = path.suffix.lower()
     if suffix == ".csv":
@@ -62,8 +87,13 @@ def _iter_rows(path: Path) -> Iterator[list[object]]:
     elif suffix in {".xlsx", ".xlsm"}:
         workbook = load_workbook(path, read_only=True, data_only=True)
         try:
+            width = None
             for row in workbook.worksheets[0].iter_rows(values_only=True):
-                yield list(row)
+                cells = list(row)
+                width = width or len(cells)
+                # A spreadsheet row may end early when its last cells are empty;
+                # pad it, so only CSV (where every delimiter is written) can be short.
+                yield cells + [None] * (width - len(cells))
         finally:
             workbook.close()
     else:

@@ -63,6 +63,18 @@ def build_schema():
             else:
                 source = stmt.find(exp.LikeProperty).this.name.lower()
                 put(stmt.this, dict(schema["skypoints"][current][source]))
+    # v_copy_errors reads the COPY_HISTORY table function (columns per Snowflake docs).
+    schema["skypoints"]["landing"]["v_copy_errors"] = dict.fromkeys(
+        [
+            "target_table",
+            "file_name",
+            "first_error_message",
+            "first_error_line_number",
+            "error_count",
+            "last_load_time",
+        ],
+        "VARCHAR",
+    )
     stream = dict(schema["skypoints"]["landing"]["raw_member"])
     stream.update(
         dict.fromkeys(["metadata$action", "metadata$isupdate", "metadata$row_id"], "VARCHAR")
@@ -236,3 +248,9 @@ def test_json_values_are_cast_only_when_scalar():
 def test_sql_duplicate_member_id_warning_ignores_rejected_rows():
     update = TEXTS["02_staging.sql"].split("UPDATE stg_member s", 1)[1]
     assert update.count("is_valid") >= 2
+
+
+def test_copy_errors_cover_both_landing_tables():
+    view = TEXTS["01_landing.sql"].split("CREATE OR REPLACE VIEW v_copy_errors", 1)[1]
+    assert "'RAW_MEMBER'" in view and "'RAW_REDEMPTION'" in view
+    assert "v_copy_errors" in TEXTS["06_validations.sql"]

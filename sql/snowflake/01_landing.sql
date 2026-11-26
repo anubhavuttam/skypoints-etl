@@ -118,10 +118,19 @@ FILE_FORMAT = (FORMAT_NAME = 'ff_redemption_json')
 PATTERN = '.*redemptions_[0-9]{8}(_[0-9]{6}([0-9]{2})?)?\\.json'
 ON_ERROR = CONTINUE;
 
--- Lines that failed to parse during COPY land here for triage.
+-- Lines that failed to parse during COPY (ON_ERROR = CONTINUE skips them) are
+-- listed here for triage, for both feeds; 06_validations reports the count.
 CREATE OR REPLACE VIEW v_copy_errors AS
-SELECT file_name, first_error_message, first_error_line_number, error_count, last_load_time
+SELECT 'RAW_MEMBER' AS target_table, file_name, first_error_message,
+       first_error_line_number, error_count, last_load_time
 FROM TABLE(information_schema.copy_history(
         table_name => 'RAW_MEMBER',
+        start_time => DATEADD(day, -7, CURRENT_TIMESTAMP())))
+WHERE error_count > 0
+UNION ALL
+SELECT 'RAW_REDEMPTION', file_name, first_error_message,
+       first_error_line_number, error_count, last_load_time
+FROM TABLE(information_schema.copy_history(
+        table_name => 'RAW_REDEMPTION',
         start_time => DATEADD(day, -7, CURRENT_TIMESTAMP())))
 WHERE error_count > 0;

@@ -99,3 +99,40 @@ def test_mandatory_extract_column_must_be_present(tmp_path):
     path.write_text("ID,TierCode\n1,PLT\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Name.*EnrollmentDate|EnrollmentDate.*Name"):
         read_extract(path, SOURCES["usa_extract"], FEED)
+
+
+class TestCellCounts:
+    """Same contract as the flat file: a malformed row is rejected, never reshaped."""
+
+    def read(self, tmp_path, text):
+        path = tmp_path / "USA.csv"
+        path.write_text(text, encoding="utf-8")
+        rejects = []
+        records = read_extract(path, SOURCES["usa_extract"], FEED, rejects=rejects)
+        return records, rejects
+
+    def test_extra_non_blank_cell_rejects_the_row(self, tmp_path):
+        records, rejects = self.read(
+            tmp_path, "ID,Name,TierCode,EnrollmentDate,FlightDate\n1,Sam,PLT,6152022,8202022,LATE\n"
+        )
+        assert records == []
+        assert rejects[0].record_no == 2 and "expected 5 cells, got 6" in rejects[0].reason
+
+    def test_short_row_is_rejected(self, tmp_path):
+        records, rejects = self.read(
+            tmp_path, "ID,Name,TierCode,EnrollmentDate,FlightDate\n2,John\n"
+        )
+        assert records == [] and "expected 5 cells, got 2" in rejects[0].reason
+
+    def test_trailing_blank_cells_are_fine(self, tmp_path):
+        records, rejects = self.read(
+            tmp_path, "ID,Name,TierCode,EnrollmentDate,FlightDate\n1,Sam,PLT,6152022,8202022,,\n"
+        )
+        assert len(records) == 1 and rejects == []
+
+    def test_value_under_a_blank_header_rejects_the_row(self, tmp_path):
+        records, rejects = self.read(
+            tmp_path,
+            "ID,Name,TierCode,EnrollmentDate,FlightDate,\n1,Sam,PLT,6152022,8202022,oops\n",
+        )
+        assert records == [] and "no header" in rejects[0].reason
