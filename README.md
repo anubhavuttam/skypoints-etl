@@ -10,7 +10,7 @@ The deliverables exist in two forms that implement the same rules:
 
 | | What it is | Status |
 |---|---|---|
-| [`sql/snowflake/`](sql/snowflake) | The production design: DDL, loads, routing and checks for Snowflake | Written for Snowflake; **not executed against a Snowflake account** |
+| [`sql/snowflake/`](sql/snowflake) | The production design: DDL, loads, routing and checks for Snowflake | Written for Snowflake; run end to end on a Snowflake trial account with the sample files ([what that found](#running-it-on-a-snowflake-trial-account)) |
 | [`src/skypoints/`](src/skypoints) | A runnable reference pipeline on DuckDB, with the same layers and routing SQL | 1,792 tests (incl. randomized), 98% coverage, runs on a laptop |
 
 The DuckDB version exists so the logic can be demonstrated and tested end to end
@@ -163,6 +163,37 @@ formats and constants. Country aliases live in a reference table
   warehouse so loads don't slow down queries.
 - **Feed format:** NDJSON is assumed for the redemption feed at volume, so files
   can be split. The reader also accepts a single document or an array.
+
+### Running it on a Snowflake trial account
+
+The SQL was first checked only statically (parsed with sqlglot, columns resolved
+against the DDL). Afterwards I ran `01`–`06` on a Snowflake trial account with
+the sample member file and redemption feed.
+
+**Adaptations for the trial, not design changes:** an internal stage instead of
+the S3 stage and storage integration; the two pipes' `COPY` statements run by
+hand instead of Snowpipe auto-ingest; `$run_id` and `$source_file` set by hand
+(an orchestrator's job). The country extracts are not loaded, as in production
+(they are read by the Python pipeline only).
+
+**Result:** 6 lines landed (header + 5 members), 5 staged as valid, 1 routed
+into each of the five country tables. Both redemptions joined to their member
+(not orphans). In `v_dq_checks`, every blocking check was 0. Three report checks
+fired, each with 2 rows: AU/PHIL normalized and the short member_ids
+22345/2256 (the same warnings the Python run gives), plus the two files left at
+the stage root (issue 1 below).
+
+**What running it found, and what changed:**
+
+| # | What happened | Cause | Fix / lesson |
+|---|---|---|---|
+| 1 | `COPY` reported "0 files processed", with no error | The files were uploaded to the stage root, not `members/` and `redemptions/` | `COPY` does not fail when nothing matches. `v_unexpected_files` listed both files, which is why it exists. In production, alert when it is non-empty |
+| 2 | Routing wrote 0 members | Staging was empty. Counting each layer (landing 6, stream 6, staging 0) showed the staging load hadn't run after the `COPY` | A stream only sees rows added after it is created, so it must exist before the first load (or use `SHOW_INITIAL_ROWS = TRUE`). Now commented in `02_staging.sql` |
+| 3 | `05_redemptions.sql` failed: session variable `$SOURCE_FILE` does not exist | The script runs once per feed file and expects the orchestrator to set the file name; that wasn't documented | Documented in the `05` header, with why it runs per file |
+| 4 | `v_dq_checks` failed: table `RAW_MEMBER` does not exist | `v_copy_errors` called `information_schema.copy_history` with unqualified names, which resolve against the querying session's schema, not the view's. It only worked from `skypoints.landing` | **Bug, fixed:** fully qualified in `01_landing.sql`. Static parsing can't catch name resolution like this; only a real account could |
+
+Not yet exercised on Snowflake: Snowpipe auto-ingest, the scheduled task, and
+the member-moves-country demo. The DuckDB tests cover that routing logic.
 
 ## Joining redemptions back to member profiles (deliverable 4)
 
@@ -444,5 +475,6 @@ test-first in small commits. You can follow the history with `git log`.
 
   The SQL checks, the model tests and the fuzzers are now part of the suite.
 - **What I didn't take on trust:** every claim about the data comes from running
-  the pipeline on the real sample files. The Snowflake SQL has not been run
-  against an account, which is stated at the top of this file.
+  the pipeline on the real sample files. The Snowflake SQL was later run on a
+  trial account; what that found is in
+  [Running it on a Snowflake trial account](#running-it-on-a-snowflake-trial-account).

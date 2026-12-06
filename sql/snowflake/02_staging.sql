@@ -63,6 +63,8 @@ USING (SELECT column1 alias, column2 iso3, column3 table_name FROM VALUES
 ON t.alias = s.alias
 WHEN NOT MATCHED THEN INSERT VALUES (s.alias, s.iso3, s.table_name);
 
+-- A stream only sees rows added AFTER it is created: deploy this before the
+-- first COPY. If raw_member already holds rows, add SHOW_INITIAL_ROWS = TRUE.
 CREATE STREAM IF NOT EXISTS skypoints.landing.raw_member_new
   ON TABLE skypoints.landing.raw_member APPEND_ONLY = TRUE;
 

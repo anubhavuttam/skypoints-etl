@@ -15,6 +15,11 @@
 -- A txn_id repeated inside one file is ambiguous: it is flagged invalid.
 -- Documents whose "redemptions" is not an array are skipped here and counted
 -- in 06_validations.
+--
+-- Runs once per feed file: $source_file (the file name as COPY stored it in
+-- raw_redemption.source_file) is set by the orchestrator (task / Airflow).
+-- Per file because "txn_id repeated inside one file" is only meaningful within
+-- one feed; the same txn_id in a later feed is a normal status update.
 -- =============================================================================
 
 USE SCHEMA skypoints.core;
